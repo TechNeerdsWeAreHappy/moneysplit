@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Budget split</title>
+<!-- Home-screen app: name, icon, and its own window without Safari's bars. -->
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Budget Split">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="theme-color" content="#F2F5F7" id="theme-color">
+<link rel="stylesheet" href="style.css">
+<script>
+  // Apply the saved light/dark choice before the page paints, and colour the status bar to match.
+  (function () {
+    var t = null;
+    try { t = localStorage.getItem("appearance"); } catch (e) {}
+    if (t === "light" || t === "dark") document.documentElement.dataset.theme = t;
+    var dark = t === "dark" || (t !== "light" && window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches);
+    document.getElementById("theme-color").content = dark ? "#0F161C" : "#F2F5F7";
+  })();
+</script>
+</head>
+<body>
+<div class="wrap">
+  <nav class="tabs" aria-label="Main">
+    <a href="#home" class="tab" data-tab="home">Home</a>
+    <a href="#week" class="tab" data-tab="week">Week</a>
+    <a href="#calendar" class="tab" data-tab="calendar">Calendar</a>
+    <a href="#card" class="tab" data-tab="card">Card</a>
+    <a href="#split" class="tab" data-tab="split">Split</a>
+  </nav>
+
+  <!-- Home: this week's stats, the balance, a checklist and the charts. Built by tracker.js. -->
+  <section class="view" id="view-home" aria-label="Home"></section>
+
+  <!-- Week plan: chores you get paid for and planned spending. Built by tracker.js. -->
+  <section class="view" id="view-week" aria-label="Week plan" hidden></section>
+
+  <!-- Calendar: what you did each day, by day, week, month or year. Built by tracker.js. -->
+  <section class="view" id="view-calendar" aria-label="Calendar" hidden></section>
+
+  <!-- Card: a pretend bank card. Payouts go in, purchases come out. Built by tracker.js. -->
+  <section class="view" id="view-card" aria-label="Card" hidden></section>
+
+  <!-- Split: the budget calculator (script.js). -->
+  <section class="view" id="view-split" aria-label="Budget split" hidden>
+  <header>
+    <h1>Budget split</h1>
+    <p class="sub">Enter what you earn each month, then divide it. Change a percentage or an amount and the other one follows.</p>
+  </header>
+
+  <div class="seg-control" role="group" aria-label="Money to split">
+    <button type="button" id="src-month" aria-pressed="true">Monthly</button>
+    <button type="button" id="src-week" aria-pressed="false">This week</button>
+    <button type="button" id="src-all" aria-pressed="false">All my money</button>
+  </div>
+
+  <section class="income-row" aria-label="Income">
+    <div class="field">
+      <label class="cap" for="income" id="income-label">Monthly income</label>
+      <input type="text" inputmode="decimal" id="income" class="big" autocomplete="off">
+    </div>
+    <div class="field">
+      <label class="cap" for="unit">Unit</label>
+      <input type="text" id="unit" placeholder="kr, $, €" maxlength="6" autocomplete="off">
+    </div>
+  </section>
+  <p class="income-note" id="income-note" hidden></p>
+
+  <div class="bar" id="bar" role="img" aria-label="Split of income across categories"></div>
+
+  <div class="presets">
+    <span class="cap">Start from</span>
+    <button class="btn" type="button" id="preset-mine">My split</button>
+    <button class="btn" type="button" id="preset-503020">50 / 30 / 20</button>
+    <button class="btn" type="button" id="preset-gta">GTA Online</button>
+  </div>
+
+  <section class="table" aria-label="Categories">
+    <div class="head cap">
+      <span>Category</span>
+      <span>Percent</span>
+      <span id="amt-head">Amount</span>
+      <span></span>
+    </div>
+    <div class="table" id="rows"></div>
+    <div class="foot">
+      <span class="lbl">Total</span>
+      <span class="tot" id="tot-pct"></span>
+      <span class="tot" id="tot-amt"></span>
+      <span></span>
+    </div>
+  </section>
+
+  <button class="btn add" type="button" id="add">+ Add category</button>
+
+  <div class="status" id="status" aria-live="polite">
+    <span class="msg" id="msg"></span>
+    <span class="fix" id="fix" hidden>
+      <span>Put the difference in</span>
+      <select id="rest-to" aria-label="Category to receive the difference"></select>
+      <button class="btn solid" type="button" id="rest-apply">Apply</button>
+    </span>
+  </div>
+
+  <section class="goal" aria-label="Work backwards from a target">
+    <h2>Work backwards</h2>
+    <p class="sub">Pick a category and how much you want in it each month. You will see the income you need to get there.</p>
+    <div class="goal-row">
+      <div class="field">
+        <label class="cap" for="goal-cat">Category</label>
+        <select id="goal-cat"></select>
+      </div>
+      <div class="field">
+        <label class="cap" for="goal-amt">I want</label>
+        <input type="text" inputmode="decimal" id="goal-amt" placeholder="e.g. 300" autocomplete="off">
+      </div>
+    </div>
+    <div class="goal-result" id="goal-result" aria-live="polite"></div>
+  </section>
+  </section>
+</div>
+
+<dialog id="editor" aria-labelledby="editor-title">
+  <form method="dialog" id="editor-form">
+    <h2 id="editor-title">New chore</h2>
+    <div class="field">
+      <label class="cap" for="ed-name" id="ed-name-label">Chore</label>
+      <input type="text" id="ed-name" maxlength="60" autocomplete="off" required>
+    </div>
+    <div class="ed-row">
+      <div class="field">
+        <label class="cap" for="ed-amount" id="ed-amount-label">Pays</label>
+        <input type="text" inputmode="decimal" id="ed-amount" autocomplete="off" placeholder="0">
+      </div>
+      <div class="field">
+        <label class="cap" for="ed-day">Day</label>
+        <select id="ed-day"></select>
+      </div>
+    </div>
+    <div class="field" id="ed-cat-field">
+      <label class="cap" for="ed-cat">Category</label>
+      <select id="ed-cat"></select>
+    </div>
+    <label class="check-field" id="ed-done-field"><input type="checkbox" id="ed-done"> Done this week</label>
+    <div class="ed-actions">
+      <button class="btn" type="button" id="ed-cancel">Cancel</button>
+      <button class="btn solid" type="submit" id="ed-save">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="settings" aria-labelledby="settings-title">
+  <form method="dialog">
+    <h2 id="settings-title">Settings</h2>
+    <fieldset class="field">
+      <legend class="cap">Appearance</legend>
+      <div class="seg-control" role="radiogroup" aria-label="Appearance">
+        <label><input type="radio" name="appearance" value="light"><span>Light</span></label>
+        <label><input type="radio" name="appearance" value="dark"><span>Dark</span></label>
+        <label><input type="radio" name="appearance" value="system"><span>System</span></label>
+      </div>
+    </fieldset>
+    <div class="field danger">
+      <span class="cap">Reset earnings</span>
+      <p class="sub">Clears the balance, the payout log, the calendar, this week's ticks and past weeks' stats. Your chores, spending plan, card and budget split stay.</p>
+      <button class="btn danger-btn" type="button" id="reset-earnings">Reset earnings</button>
+    </div>
+    <div class="field danger">
+      <span class="cap">Reset card</span>
+      <p class="sub">Sets the card back to 0 and clears its statement. Everything else stays.</p>
+      <button class="btn danger-btn" type="button" id="reset-card">Reset card</button>
+    </div>
+    <div class="field danger">
+      <span class="cap">Full reset</span>
+      <p class="sub">Clears everything: your split and income, all chores and spending, the balance, payouts, the calendar, your card and past weeks. It cannot be undone.</p>
+      <button class="btn danger-btn" type="button" id="full-reset">Full reset</button>
+    </div>
+    <div class="ed-actions">
+      <button class="btn solid" type="submit">Done</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="card-dialog" aria-labelledby="cd-title">
+  <form method="dialog" id="card-form">
+    <h2 id="cd-title">Add purchase</h2>
+    <div id="cd-purchase" class="stack-12">
+      <div class="field">
+        <label class="cap" for="cd-name" id="cd-name-label">What did you buy?</label>
+        <input type="text" id="cd-name" maxlength="60" autocomplete="off" placeholder="e.g. Cinema">
+      </div>
+    </div>
+    <div class="ed-row">
+      <div class="field">
+        <label class="cap" for="cd-amount" id="cd-amount-label">Amount</label>
+        <input type="text" inputmode="decimal" id="cd-amount" autocomplete="off" placeholder="0">
+      </div>
+      <div class="field cd-only-purchase" id="cd-cat-field">
+        <label class="cap" for="cd-cat">Category</label>
+        <select id="cd-cat"></select>
+      </div>
+    </div>
+    <div class="field cd-only-purchase">
+      <label class="cap" for="cd-date">When</label>
+      <input type="datetime-local" id="cd-date">
+    </div>
+    <p id="cd-after" class="small-14 muted"></p>
+    <div class="ed-actions">
+      <button class="btn danger-btn" type="button" id="cd-remove" hidden>Remove goal</button>
+      <span class="grow"></span>
+      <button class="btn" type="button" id="cd-cancel">Cancel</button>
+      <button class="btn solid" type="submit">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<script src="script.js"></script>
+<script src="tracker.js"></script>
+<script>
+  // Offline support and keeping saved data safe. Only works when the page is served over http(s).
+  if ("serviceWorker" in navigator && location.protocol !== "file:") {
+    navigator.serviceWorker.register("sw.js").catch(function () {});
+  }
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(function () {});
+</script>
+</body>
+</html>
