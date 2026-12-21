@@ -564,3 +564,9 @@ dialog .sub { margin: 0; font-size: 14px; }
 .goal-card .pos { color: var(--ok); }
 .income-note { margin: -4px 0 0; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .ed-actions .grow { flex: 1; }
+
+/* Sync settings */
+.sync-box { display: flex; flex-direction: column; gap: 10px; padding-top: 14px; border-top: 1px solid var(--line); }
+.sync-box p { margin: 0; }
+.sync-box .field { display: flex; flex-direction: column; gap: 6px; }
+.row-gap { display: flex; flex-wrap: wrap; gap: 8px; }

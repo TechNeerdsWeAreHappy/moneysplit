@@ -66,16 +66,20 @@
   }
   if (!state.items.length) state.items = makeItems(PRESET_MINE);
 
+  var lastSaved = null;
   function save() {
-    try {
-      localStorage.setItem(KEY, JSON.stringify({
-        income: state.income,
-        unit: state.unit,
-        useWeek: state.source === "week",
-        source: state.source,
-        items: state.items.map(function (i) { return { name: i.name, pct: i.pct }; })
-      }));
-    } catch (e) {}
+    var json = JSON.stringify({
+      income: state.income,
+      unit: state.unit,
+      useWeek: state.source === "week",
+      source: state.source,
+      items: state.items.map(function (i) { return { name: i.name, pct: i.pct }; })
+    });
+    if (json === lastSaved) return;
+    // Remember when the split changed, for Wi-Fi sync (sync.js).
+    if (lastSaved !== null && window.SyncMeta) { SyncMeta.touch("budget"); SyncMeta.save(); SyncMeta.changed(); }
+    lastSaved = json;
+    try { localStorage.setItem(KEY, json); } catch (e) {}
   }
 
   function parse(v) {
@@ -408,8 +412,31 @@
       owedMoney = owed;
       if (state.source === "all") render();
     },
-    onChange: function (fn) { listeners.push(fn); }
+    onChange: function (fn) { listeners.push(fn); },
+    // For sync: the split in the shared format, and taking one on from another device.
+    exportBudget: function () {
+      return { income: state.income, source: state.source, unit: state.unit,
+        items: state.items.map(function (i) { return { name: i.name, pct: i.pct }; }) };
+    },
+    importBudget: function (b) {
+      if (!b || !Array.isArray(b.items)) return;
+      if (typeof b.income === "number" && isFinite(b.income)) state.income = b.income;
+      if (SOURCES.hasOwnProperty(b.source)) state.source = b.source;
+      state.unit = String(b.unit || "").slice(0, 6);
+      var same = b.items.length === state.items.length && b.items.every(function (it, i) {
+        return it.name === state.items[i].name && it.pct === state.items[i].pct;
+      });
+      if (!same) {
+        state.items = b.items.map(function (it, i) {
+          return { id: state.items[i] ? state.items[i].id : nextId++, name: String(it.name || "").slice(0, 40), pct: isFinite(it.pct) ? it.pct : 0 };
+        });
+      }
+      save();
+      render();
+    }
   };
 
+  // The split as it was loaded counts as saved, so only real changes get a new sync stamp.
+  save();
   render();
 })();

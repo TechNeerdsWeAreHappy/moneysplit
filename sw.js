@@ -1,8 +1,8 @@
 // Keeps the app working offline. Online it always fetches the newest files first,
 // so changes show up straight away; offline it falls back to the saved copies.
-var CACHE = "budget-split-v1";
+var CACHE = "budget-split-v2";
 var FILES = [
-  "./", "index.html", "style.css", "script.js", "tracker.js", "manifest.webmanifest",
+  "./", "index.html", "style.css", "sync.js", "script.js", "tracker.js", "manifest.webmanifest",
   "fonts/Inter.ttf", "fonts/SpaceGrotesk.ttf",
   "icons/apple-touch-icon.png", "icons/icon-192.png", "icons/icon-512.png", "icons/icon-maskable-512.png"
 ];

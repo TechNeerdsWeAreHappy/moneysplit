@@ -78,11 +78,35 @@
 
   // ---------- data ----------
 
-  var nextId = 1;
-  function newId() { return "i" + Date.now().toString(36) + (nextId++); }
+  // Ids are uppercase UUIDs, the same kind the Mac app uses, so records match up when syncing.
+  function newId() {
+    if (window.crypto && crypto.randomUUID) return crypto.randomUUID().toUpperCase();
+    var b = new Uint8Array(16);
+    if (window.crypto && crypto.getRandomValues) crypto.getRandomValues(b); else for (var i = 0; i < 16; i++) b[i] = Math.random() * 256 | 0;
+    b[6] = (b[6] & 0x0f) | 0x40; b[8] = (b[8] & 0x3f) | 0x80;
+    return uuidFromBytes(b);
+  }
+  function uuidFromBytes(b) {
+    var hex = Array.prototype.map.call(b, function (x) { return (x < 16 ? "0" : "") + x.toString(16); }).join("").toUpperCase();
+    return hex.slice(0, 8) + "-" + hex.slice(8, 12) + "-" + hex.slice(12, 16) + "-" + hex.slice(16, 20) + "-" + hex.slice(20);
+  }
+  /// A UUID made from a string: two devices closing the same week give its records the same id.
+  /// Must match SyncIDs.derived in the Mac app.
+  function derivedId(text) {
+    var bytes = new TextEncoder().encode(text), out = new Uint8Array(16);
+    for (var i = 0; i < 4; i++) {
+      var h = (2166136261 ^ Math.imul(i, 0x9E3779B9)) >>> 0;
+      for (var j = 0; j < bytes.length; j++) { h ^= bytes[j]; h = Math.imul(h, 16777619) >>> 0; }
+      out[i * 4] = h >>> 24; out[i * 4 + 1] = (h >>> 16) & 255; out[i * 4 + 2] = (h >>> 8) & 255; out[i * 4 + 3] = h & 255;
+    }
+    out[6] = (out[6] & 0x0f) | 0x80; out[8] = (out[8] & 0x3f) | 0x80;
+    return uuidFromBytes(out);
+  }
+  var UUID_RE = /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/;
+  function swiftNumber(n) { return Number.isInteger(n) ? n.toFixed(1) : String(n); }
 
   function emptyData() {
-    return { chores: [], spends: [], history: [], weekStart: ymd(mondayOf(new Date())), carriedBalance: 0, payouts: [], log: [], card: [], goal: null };
+    return { chores: [], spends: [], history: [], weekStart: ymd(mondayOf(new Date())), carriedBalance: 0, payouts: [], log: [], card: [], goal: null, balanceModel: 2 };
   }
 
   function load() {
@@ -101,7 +125,9 @@
         if (Array.isArray(saved.history)) d.history = saved.history.filter(function (r) { return r && typeof r.start === "string"; });
         if (typeof saved.weekStart === "string" && /^\d{4}-\d{2}-\d{2}$/.test(saved.weekStart)) d.weekStart = saved.weekStart;
         d.carriedBalance = num(saved.carriedBalance);
-        if (Array.isArray(saved.payouts)) d.payouts = saved.payouts.filter(function (p) { return p && typeof p.date === "string"; });
+        if (Array.isArray(saved.payouts)) d.payouts = saved.payouts.filter(function (p) { return p && typeof p.date === "string"; })
+          .map(function (p) { return { id: p.id ? String(p.id) : derivedId("payout|" + Date.parse(p.date) + "|" + swiftNumber(num(p.amount))), date: p.date, amount: num(p.amount) }; });
+        d.balanceModel = saved.balanceModel;
         if (Array.isArray(saved.card)) {
           d.card = saved.card.filter(function (t) { return t && typeof t.date === "string" && /^(payout|purchase|deposit|adjustment)$/.test(t.kind) && isFinite(Number(t.amount)); })
             .map(function (t) { return { id: String(t.id || newId()), date: t.date, kind: t.kind, name: String(t.name || "").slice(0, 60), amount: Number(t.amount), category: String(t.category || "") }; });
@@ -121,16 +147,60 @@
         }
       }
     } catch (e) {}
+    migrate(d);
     return d;
+  }
+
+  /// Older saves: short ids become UUIDs, and the balance starts coming from the log.
+  function migrate(d) {
+    var map = {};
+    function fix(x) {
+      if (UUID_RE.test(x.id)) return;
+      var id = newId(); map[x.id] = id; x.id = id;
+    }
+    d.chores.forEach(fix); d.spends.forEach(fix); d.log.forEach(fix); d.card.forEach(fix);
+    d.log.forEach(function (e) { if (e.choreId && map[e.choreId]) e.choreId = map[e.choreId]; });
+    if (d.balanceModel !== 2) {
+      var owed = d.carriedBalance + sum(d.chores, function (c) { return c.done && !c.paid ? c.pay : 0; });
+      var fromLog = sum(d.log, function (e) { return e.kind === "chore" ? e.amount : 0; }) - sum(d.payouts, function (p) { return p.amount; });
+      d.carriedBalance = owed - fromLog;
+      d.balanceModel = 2;
+      if (Object.keys(map).length || owed !== 0 || d.payouts.length) d.migrated = true;
+    }
   }
 
   var data = load();
   var ui = { day: null, showAll: false };
   try { ui.showAll = localStorage.getItem("homeShowsWholeWeek") === "1"; } catch (e) {}
 
-  function save() {
-    try { localStorage.setItem(KEY, JSON.stringify(data)); } catch (e) {}
+  // What was last saved, to see which records a change touched.
+  var snapshot = JSON.parse(JSON.stringify(data));
+
+  var LISTS = { chores: "id", spends: "id", log: "id", payouts: "id", card: "id", history: "start" };
+  function stampChanges() {
+    Object.keys(LISTS).forEach(function (kind) {
+      var key = LISTS[kind], before = {};
+      (snapshot[kind] || []).forEach(function (x) { before[x[key]] = JSON.stringify(x); });
+      var seen = {};
+      data[kind].forEach(function (x) {
+        var k = x[key]; seen[k] = true;
+        if (before[k] !== JSON.stringify(x)) SyncMeta.touch(kind + "/" + k);
+      });
+      Object.keys(before).forEach(function (k) { if (!seen[k]) SyncMeta.tomb(kind + "/" + k); });
+    });
+    if (snapshot.weekStart !== data.weekStart) SyncMeta.touch("week");
+    if (snapshot.carriedBalance !== data.carriedBalance) SyncMeta.touch("adjust");
+    if (JSON.stringify(snapshot.goal) !== JSON.stringify(data.goal)) SyncMeta.touch("goal");
   }
+
+  function save() {
+    if (!SyncMeta.isApplying()) stampChanges();
+    snapshot = JSON.parse(JSON.stringify(data));
+    try { localStorage.setItem(KEY, JSON.stringify(data)); } catch (e) {}
+    SyncMeta.save();
+    SyncMeta.changed();
+  }
+  if (data.migrated) { delete data.migrated; SyncMeta.touch("adjust"); save(); }
 
   // ---------- totals ----------
 
@@ -146,8 +216,12 @@
   function earned() { return sum(data.chores, function (c) { return c.done ? c.pay : 0; }); }
   function doneCount() { return data.chores.filter(function (c) { return c.done; }).length; }
   function spent() { var t = todayIndex(); return sum(data.spends, function (x) { return x.day <= t ? x.amount : 0; }); }
-  function unpaid() { return sum(data.chores, function (c) { return c.done && !c.paid ? c.pay : 0; }); }
-  function balance() { return data.carriedBalance + unpaid(); }
+  /// What you have earned and not been paid yet: every chore in the log minus every payout.
+  /// Worked out from the log, so devices that sync can't lose or double money.
+  function balance() {
+    return data.carriedBalance + sum(data.log, function (e) { return e.kind === "chore" ? e.amount : 0; })
+      - sum(data.payouts, function (p) { return p.amount; });
+  }
 
   function lastWeek() {
     var last = data.history[data.history.length - 1];
@@ -166,8 +240,14 @@
   // ---------- actions ----------
 
   function rollOverIfNeeded() {
-    var monday = ymd(mondayOf(new Date()));
+    var mondayDate = mondayOf(new Date()), monday = ymd(mondayDate);
     if (monday <= data.weekStart) return false;
+    // Changes made while closing the week are dated to the start of the new week, so a chore
+    // ticked early on Monday on another device still wins.
+    SyncMeta.withStamp(mondayDate.getTime(), function () { closeWeek(monday); save(); });
+    return true;
+  }
+  function closeWeek(monday) {
     data.history.push({
       start: data.weekStart, earned: earned(), spent: sum(data.spends, function (x) { return x.amount; }),
       done: doneCount(), total: data.chores.length, saved: earned() * B.savingsRate()
@@ -176,12 +256,11 @@
     // Planned spending becomes part of the record, on the day it was for.
     data.spends.forEach(function (x) {
       var day = addDays(parseYmd(data.weekStart), x.day); day.setHours(12);
-      data.log.push({ id: newId(), date: day.toISOString(), kind: "spend", name: x.name, amount: x.amount, choreId: null });
+      // Same id on every device that closes this week.
+      data.log.push({ id: derivedId("spend|" + data.weekStart + "|" + x.id), date: day.toISOString(), kind: "spend", name: x.name, amount: x.amount, choreId: null });
     });
-    data.carriedBalance += unpaid();
     data.chores.forEach(function (c) { c.done = false; c.paid = false; });
     data.weekStart = monday;
-    return true;
   }
 
   function change(fn) { fn(); save(); render(); }
@@ -190,7 +269,9 @@
     change(function () { data.chores.forEach(function (c) { if (c.id === id) { c.done = !c.done; logDone(c, !c.done); } }); });
   }
   // Ticking adds a calendar entry for now; unticking removes this week's latest one for that chore.
+  // A chore already paid out this week keeps its entry, and ticking it again doesn't pay it twice.
   function logDone(c, wasDone) {
+    if (c.paid) return;
     if (c.done && !wasDone) {
       data.log.push({ id: newId(), date: new Date().toISOString(), kind: "chore", name: c.name, amount: c.pay, choreId: c.id });
     } else if (!c.done && wasDone) {
@@ -205,22 +286,20 @@
     if (amount <= 0) return;
     if (!window.confirm("Pay out " + money(amount) + "?\n\nThe balance goes back to 0. Chores you tick off after this add to it again.")) return;
     change(function () {
-      data.payouts.push({ date: new Date().toISOString(), amount: amount });
+      data.payouts.push({ id: newId(), date: new Date().toISOString(), amount: amount });
       data.card.push({ id: newId(), date: new Date().toISOString(), kind: "payout", name: "Chore payout", amount: amount, category: "" });
-      data.payouts = data.payouts.slice(-200);
-      data.carriedBalance = 0;
       data.chores.forEach(function (c) { if (c.done) c.paid = true; });
     });
   }
   function resetChores() {
     if (!window.confirm("Untick all chores?\n\nEvery chore becomes not done, so you can do the list again. Money you have earned stays in To be paid.")) return;
     change(function () {
-      data.carriedBalance += unpaid();
       data.chores.forEach(function (c) { c.done = false; c.paid = false; });
     });
   }
   function resetEarnings() {
     if (!window.confirm("Reset earnings?\n\nClears the balance, the payout log, the calendar, this week's ticks and past weeks' stats. Your chores, spending plan, card and budget split stay.")) return false;
+    SyncMeta.get().resets.earnings = Date.now();
     change(function () {
       data.carriedBalance = 0;
       data.payouts = [];
@@ -233,6 +312,9 @@
   function fullReset() {
     if (!window.confirm("Full reset?\n\nThis clears everything: your split and income, all chores and spending, the balance, payouts and past weeks. It cannot be undone.")) return;
     KEYS_ALL.forEach(function (k) { try { localStorage.removeItem(k); } catch (e) {} });
+    // Tell synced devices: everything older than now is gone, and the fresh defaults are newest.
+    var now = Date.now();
+    SyncMeta.set({ stamps: { budget: now, week: now, adjust: now, goal: now }, tombs: {}, resets: { earnings: now, card: now, full: now } });
     location.hash = "#home";
     location.reload();
   }
@@ -928,7 +1010,17 @@
     change(function () {
       if (editing.kind === "chore") {
         var c = data.chores.filter(function (x) { return x.id === editing.id; })[0];
-        if (c) { var was = c.done; c.name = name; c.pay = amount; c.day = day; c.done = $("ed-done").checked; logDone(c, was); }
+        if (c) {
+          var was = c.done, oldPay = c.pay;
+          c.name = name; c.pay = amount; c.day = day; c.done = $("ed-done").checked;
+          logDone(c, was);
+          // Changing what a ticked, unpaid chore pays changes what it earned this week.
+          if (c.done && was && !c.paid && oldPay !== amount) {
+            for (var i = data.log.length - 1; i >= 0; i--) {
+              if (data.log[i].choreId === c.id && new Date(data.log[i].date) >= parseYmd(data.weekStart)) { data.log[i].amount = amount; break; }
+            }
+          }
+        }
         else data.chores.push({ id: newId(), day: day, name: name, pay: amount, done: false, paid: false });
       } else {
         var sp = data.spends.filter(function (x) { return x.id === editing.id; })[0];
@@ -957,7 +1049,84 @@
     var dark = a === "dark" || (a === "system" && window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches);
     if (meta) meta.content = dark ? "#0F161C" : "#F2F5F7";
   }
+  // ---------- sync settings ----------
+
+  var syncUI = { host: "", code: "", step: "form", name: "", error: "", working: false };
+
+  function ago(ms) {
+    var s = Math.round((Date.now() - ms) / 1000);
+    if (s < 45) return "just now";
+    if (s < 3600) return Math.round(s / 60) + " min ago";
+    if (s < 86400) return Math.round(s / 3600) + " h ago";
+    return new Date(ms).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+  }
+
+  function renderSync() {
+    var box = $("sync-settings");
+    if (!box) return;
+    var cfg = SyncClient.config();
+    var kids = [h("span", { class: "cap", text: "Sync with laptop" })];
+
+    if (cfg.host) {
+      var line = SyncClient.busy() ? "Syncing…" : cfg.error ? cfg.error : cfg.last ? "Synced " + ago(cfg.last) : "Not synced yet";
+      kids.push(
+        h("p", { class: "sub", text: "Connected to " + (cfg.name || cfg.host) + "." }),
+        h("p", { class: "small-14 " + (cfg.error && !SyncClient.busy() ? "neg-text" : "muted"), role: "status", text: line }),
+        h("div", { class: "row-gap" },
+          h("button", { type: "button", class: "btn", "data-key": "sync-now", disabled: SyncClient.busy(),
+            onclick: function () { SyncClient.syncNow(); } }, "Sync now"),
+          h("button", { type: "button", class: "btn", "data-key": "sync-off", onclick: function () {
+            if (!window.confirm("Stop syncing with the laptop?\n\nEverything stays on this device. You can connect again later.")) return;
+            SyncClient.disconnect(); syncUI.step = "form"; renderSync();
+          } }, "Disconnect")));
+    } else if (syncUI.step === "choose") {
+      kids.push(
+        h("p", { class: "sub", text: "Found " + syncUI.name + ". Which data do you want to keep? The other side's is replaced." }),
+        h("button", { type: "button", class: "btn solid block", "data-key": "keep-laptop", disabled: syncUI.working,
+          onclick: function () { pair("laptop"); } }, "Use the laptop's data"),
+        h("button", { type: "button", class: "btn block", "data-key": "keep-here", disabled: syncUI.working, onclick: function () {
+          if (!window.confirm("Use this device's data?\n\nWhat's on the laptop (and any other synced device) is replaced by what's here.")) return;
+          pair("here");
+        } }, "Use this device's data"),
+        h("button", { type: "button", class: "btn", disabled: syncUI.working, onclick: function () { syncUI.step = "form"; renderSync(); } }, "Back"));
+    } else {
+      var host = h("input", { type: "text", id: "sync-host", autocomplete: "off", autocapitalize: "off", spellcheck: "false",
+        placeholder: "your-mac.local", value: syncUI.host, oninput: function (e) { syncUI.host = e.target.value; } });
+      var code = h("input", { type: "text", id: "sync-code", autocomplete: "off", autocapitalize: "characters", spellcheck: "false",
+        placeholder: "ABCD-EFGH", value: syncUI.code, oninput: function (e) { syncUI.code = e.target.value; } });
+      [host, code].forEach(function (el) {
+        el.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); connect(); } });
+      });
+      kids.push(
+        h("p", { class: "sub", text: "Share chores, money and your card with Budget Split on your Mac over Wi-Fi. Turn on sync in the Mac app's Settings first: it shows the address, the code and how to install its certificate." }),
+        h("div", { class: "field" }, h("label", { class: "cap", for: "sync-host", text: "Laptop address" }), host),
+        h("div", { class: "field" }, h("label", { class: "cap", for: "sync-code", text: "Pairing code" }), code),
+        syncUI.error ? h("p", { class: "small-14 neg-text", role: "alert", text: syncUI.error }) : null,
+        h("button", { type: "button", class: "btn solid", "data-key": "sync-connect", disabled: syncUI.working, onclick: connect },
+          syncUI.working ? "Connecting…" : "Connect"));
+    }
+    replace(box, kids);
+  }
+
+  function connect() {
+    if (!syncUI.host.trim() || !syncUI.code.trim()) { syncUI.error = "Type in the address and the code from the Mac."; renderSync(); return; }
+    syncUI.working = true; syncUI.error = ""; renderSync();
+    SyncClient.test(syncUI.host, syncUI.code).then(function (res) {
+      syncUI.name = res.name || syncUI.host; syncUI.step = "choose";
+    }, function (e) { syncUI.error = e.message; }).finally(function () { syncUI.working = false; renderSync(); });
+  }
+
+  function pair(keep) {
+    syncUI.working = true; renderSync();
+    SyncClient.pair(syncUI.host, syncUI.code, keep).then(function () {
+      syncUI = { host: "", code: "", step: "form", name: "", error: "", working: false };
+    }, function (e) { syncUI.error = e.message; syncUI.step = "form"; }).finally(function () { syncUI.working = false; renderSync(); });
+  }
+
+  SyncClient.onStatus(function () { if (settings.open) renderSync(); });
+
   function openSettings() {
+    renderSync();
     var current = appearance();
     settings.querySelectorAll('input[name="appearance"]').forEach(function (r) { r.checked = r.value === current; });
     settings.showModal();
@@ -969,6 +1138,7 @@
   $("full-reset").addEventListener("click", fullReset);
   $("reset-card").addEventListener("click", function () {
     if (!window.confirm("Reset card?\n\nThe card goes back to 0 and its statement is cleared.")) return;
+    SyncMeta.get().resets.card = Date.now();
     change(function () { data.card = []; });
     settings.close();
   });
@@ -1012,9 +1182,65 @@
     }
   }
 
-  if (rollOverIfNeeded()) save();
+  // ---------- sync: this device's state in the shared format (see SyncDoc.swift) ----------
+
+  function exportDoc() {
+    var meta = SyncMeta.get(), st = meta.stamps;
+    function m(k) { return st[k] || 0; }
+    function ms(iso) { return Date.parse(iso) || 0; }
+    var budget = B.exportBudget();
+    budget.m = m("budget");
+    return {
+      v: 1,
+      resets: { earnings: meta.resets.earnings || 0, card: meta.resets.card || 0, full: meta.resets.full || 0 },
+      budget: budget,
+      week: { m: m("week"), weekStart: data.weekStart },
+      adjust: { m: m("adjust"), amount: data.carriedBalance },
+      goal: { m: m("goal"), name: data.goal ? data.goal.name : "", target: data.goal ? data.goal.target : 0 },
+      chores: data.chores.map(function (c) { return { id: c.id, m: m("chores/" + c.id), day: c.day, name: c.name, pay: c.pay, done: c.done, paid: c.paid }; }),
+      spends: data.spends.map(function (x) { return { id: x.id, m: m("spends/" + x.id), day: x.day, name: x.name, amount: x.amount, category: x.category }; }),
+      log: data.log.map(function (e) { var r = { id: e.id, m: m("log/" + e.id), date: ms(e.date), kind: e.kind, name: e.name, amount: e.amount }; if (e.choreId) r.choreId = e.choreId; return r; }),
+      payouts: data.payouts.map(function (p) { return { id: p.id, m: m("payouts/" + p.id), date: ms(p.date), amount: p.amount }; }),
+      card: data.card.map(function (t) { return { id: t.id, m: m("card/" + t.id), date: ms(t.date), kind: t.kind, name: t.name, amount: t.amount, category: t.category || "" }; }),
+      history: data.history.map(function (r) { return { id: r.start, m: m("history/" + r.start), start: r.start, earned: r.earned || 0, spent: r.spent || 0, done: r.done || 0, total: r.total || 0, saved: r.saved || 0 }; }),
+      tombs: meta.tombs
+    };
+  }
+
+  /// Takes on the merged state from the Mac.
+  function applyDoc(d) {
+    if (!d || !d.week) return;
+    function iso(ms) { return new Date(ms).toISOString(); }
+    function byDate(a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; }
+    var stamps = {};
+    SyncMeta.applying(function () {
+      data.chores = d.chores.map(function (c) { stamps["chores/" + c.id] = c.m; return { id: c.id, day: c.day, name: c.name, pay: c.pay, done: !!c.done, paid: !!c.paid }; });
+      data.spends = d.spends.map(function (x) { stamps["spends/" + x.id] = x.m; return { id: x.id, day: x.day, name: x.name, amount: x.amount, category: x.category || "" }; });
+      data.log = d.log.filter(function (e) { return e.kind === "chore" || e.kind === "spend"; }).map(function (e) {
+        stamps["log/" + e.id] = e.m; return { id: e.id, date: iso(e.date), kind: e.kind, name: e.name, amount: e.amount, choreId: e.choreId || null };
+      }).sort(byDate);
+      data.payouts = d.payouts.map(function (p) { stamps["payouts/" + p.id] = p.m; return { id: p.id, date: iso(p.date), amount: p.amount }; }).sort(byDate);
+      data.card = d.card.map(function (t) { stamps["card/" + t.id] = t.m; return { id: t.id, date: iso(t.date), kind: t.kind, name: t.name, amount: t.amount, category: t.category || "" }; }).sort(byDate);
+      data.history = d.history.map(function (r) { stamps["history/" + r.id] = r.m; return { start: r.start, earned: r.earned, spent: r.spent, done: r.done, total: r.total, saved: r.saved }; })
+        .sort(function (a, b) { return a.start < b.start ? -1 : 1; });
+      data.weekStart = d.week.weekStart;
+      data.carriedBalance = d.adjust.amount;
+      data.goal = d.goal.target > 0 ? { name: d.goal.name, target: d.goal.target } : null;
+      stamps.week = d.week.m; stamps.adjust = d.adjust.m; stamps.goal = d.goal.m;
+      if (d.budget) { B.importBudget(d.budget); stamps.budget = d.budget.m; } else stamps.budget = SyncMeta.get().stamps.budget || 0;
+      SyncMeta.set({ stamps: stamps, tombs: d.tombs || {}, resets: d.resets });
+      save();
+    });
+    // Our clock may already be in a newer week than the Mac's.
+    rollOverIfNeeded();
+    render();
+  }
+
+  window.Tracker = { exportDoc: exportDoc, applyDoc: applyDoc, render: function () { render(); } };
+
+  rollOverIfNeeded();
   document.addEventListener("visibilitychange", function () {
-    if (document.visibilityState === "visible") { if (rollOverIfNeeded()) save(); render(); }
+    if (document.visibilityState === "visible") { rollOverIfNeeded(); render(); }
   });
   B.onChange(function () { render(); });
   showTab();

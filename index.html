@@ -166,6 +166,8 @@
         <label><input type="radio" name="appearance" value="system"><span>System</span></label>
       </div>
     </fieldset>
+    <!-- Wi-Fi sync with the Mac app. Built by tracker.js. -->
+    <section class="field sync-box" id="sync-settings" aria-label="Sync with laptop"></section>
     <div class="field danger">
       <span class="cap">Reset earnings</span>
       <p class="sub">Clears the balance, the payout log, the calendar, this week's ticks and past weeks' stats. Your chores, spending plan, card and budget split stay.</p>
@@ -220,6 +222,7 @@
   </form>
 </dialog>
 
+<script src="sync.js"></script>
 <script src="script.js"></script>
 <script src="tracker.js"></script>
 <script>
@@ -228,6 +231,7 @@
     navigator.serviceWorker.register("sw.js").catch(function () {});
   }
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(function () {});
+  SyncClient.start();
 </script>
 </body>
 </html>
