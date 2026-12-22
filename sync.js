@@ -84,7 +84,8 @@
     }, function (e) { clearTimeout(t); throw new Error("reach"); });
   }
 
-  function explain(e) {
+  function explain(e, wasPaired) {
+    if (e.message === "code" && wasPaired) return "The laptop doesn't accept this device anymore: it was disconnected or the pairing code changed. Type in the code shown in Budget Split on the Mac, under Settings → Sync.";
     if (e.message === "code") return "The pairing code is wrong. Check it in Budget Split on the Mac, under Settings → Sync.";
     if (e.message === "reach") return "Can't reach the laptop. Budget Split needs to be open on it with sync on, you need to be on the same Wi-Fi, and the certificate needs to be installed and trusted.";
     return "Sync didn't work (" + e.message + ").";
@@ -114,17 +115,20 @@
         cfg.name = res.name || cfg.name;
         cfg.last = Date.now();
         cfg.error = null;
+        cfg.badCode = false;
         saveCfg();
       });
     }
     return once().catch(function (e) {
-      cfg.error = explain(e);
+      cfg.error = explain(e, !!cfg.last);
+      // Stop trying on our own until the new code is typed in.
+      if (e.message === "code") cfg.badCode = true;
       saveCfg();
       throw e;
     }).finally(function () { busy = false; notify(); });
   }
 
-  function quiet() { return syncNow().catch(function () {}); }
+  function quiet() { return cfg.badCode ? Promise.resolve() : syncNow().catch(function () {}); }
 
   function notify() { statusListeners.forEach(function (fn) { fn(); }); }
 
@@ -147,6 +151,16 @@
       });
     },
     syncNow: function () { return syncNow().catch(function () {}); },
+    /// After the laptop disconnected this device: try a new code, keeping this device's changes.
+    reconnect: function (code) {
+      var c = cleanCode(code);
+      return request(cfg.host, c, "/hello").then(function () {
+        cfg.code = c;
+        cfg.badCode = false;
+        saveCfg();
+        return syncNow();
+      }, function (e) { throw new Error(explain(e, true)); });
+    },
     disconnect: function () { cfg = {}; saveCfg(); notify(); },
     start: function () {
       if (cfg.host) setTimeout(quiet, 400);

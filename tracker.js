@@ -6,6 +6,9 @@
   var KEYS_ALL = ["budget-split-v3", "tracker-v1", "appearance", "homeShowsWholeWeek"];
   var B = window.BudgetSplit;
   var DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+  var PERIODS = ["day", "week", "month", "year", "life"];
+  var PERIOD_TITLE = { day: "Today", week: "This week", month: "This month", year: "This year", life: "Life" };
+  var PERIOD_TAG = { day: "Day", week: "Week", month: "Month", year: "Year", life: "Life" };
   var $ = function (id) { return document.getElementById(id); };
 
   // ---------- small DOM helpers (text always goes in as text, never as HTML) ----------
@@ -54,6 +57,8 @@
     plus: "M12 5v14M5 12h14",
     down: "M6 9l6 6 6-6",
     up: "M6 15l6-6 6 6",
+    repeat: "M17 2l4 4-4 4M3 11V10a4 4 0 0 1 4-4h14M7 22l-4-4 4-4M21 13v1a4 4 0 0 1-4 4H3",
+    undo: "M9 14L4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11",
     target: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM12 12.5a.5.5 0 1 0 0-1 .5.5 0 0 0 0 1z"
   };
   function color(i) { return "var(--c" + ((i % 8) + 1) + ")"; }
@@ -106,7 +111,7 @@
   function swiftNumber(n) { return Number.isInteger(n) ? n.toFixed(1) : String(n); }
 
   function emptyData() {
-    return { chores: [], spends: [], history: [], weekStart: ymd(mondayOf(new Date())), carriedBalance: 0, payouts: [], log: [], card: [], goal: null, balanceModel: 2 };
+    return { chores: [], spends: [], history: [], weekStart: ymd(mondayOf(new Date())), carriedBalance: 0, payouts: [], log: [], card: [], goal: null, goals: [], balanceModel: 2 };
   }
 
   function load() {
@@ -135,6 +140,12 @@
         if (saved.goal && num(saved.goal.target) > 0) {
           d.goal = { name: String(saved.goal.name || "").slice(0, 40), target: num(saved.goal.target) };
         }
+        if (Array.isArray(saved.goals)) {
+          d.goals = saved.goals.filter(function (g) { return g && PERIODS.indexOf(g.period) >= 0; }).map(function (g) {
+            return { id: String(g.id || newId()), text: String(g.text || "").slice(0, 120), period: g.period, repeats: g.repeats === true && g.period !== "life",
+              done: typeof g.done === "string" ? g.done : null, created: Number(g.created) || Date.now() };
+          });
+        }
         if (Array.isArray(saved.log)) {
           d.log = saved.log.filter(function (e) { return e && typeof e.date === "string" && /^(chore|spend)$/.test(e.kind); })
             .map(function (e) { return { id: String(e.id || newId()), date: e.date, kind: e.kind, name: String(e.name || ""), amount: num(e.amount), choreId: e.choreId || null }; });
@@ -158,7 +169,7 @@
       if (UUID_RE.test(x.id)) return;
       var id = newId(); map[x.id] = id; x.id = id;
     }
-    d.chores.forEach(fix); d.spends.forEach(fix); d.log.forEach(fix); d.card.forEach(fix);
+    d.chores.forEach(fix); d.spends.forEach(fix); d.log.forEach(fix); d.card.forEach(fix); d.goals.forEach(fix);
     d.log.forEach(function (e) { if (e.choreId && map[e.choreId]) e.choreId = map[e.choreId]; });
     if (d.balanceModel !== 2) {
       var owed = d.carriedBalance + sum(d.chores, function (c) { return c.done && !c.paid ? c.pay : 0; });
@@ -176,7 +187,7 @@
   // What was last saved, to see which records a change touched.
   var snapshot = JSON.parse(JSON.stringify(data));
 
-  var LISTS = { chores: "id", spends: "id", log: "id", payouts: "id", card: "id", history: "start" };
+  var LISTS = { chores: "id", spends: "id", log: "id", payouts: "id", card: "id", history: "start", goals: "id" };
   function stampChanges() {
     Object.keys(LISTS).forEach(function (kind) {
       var key = LISTS[kind], before = {};
@@ -318,6 +329,41 @@
     location.hash = "#home";
     location.reload();
   }
+  // ---------- goals: for the day, week, month, year and life ----------
+
+  /// Which day, week, month or year a date falls in, as text: "2026-12-22", the week's Monday
+  /// "2026-12-21", "2026-12", "2026", or "life". Must match TrackerStore.periodKey in the Swift app.
+  function periodKey(period, d) {
+    d = d || new Date();
+    if (period === "day") return ymd(d);
+    if (period === "week") return ymd(mondayOf(d));
+    if (period === "month") return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0");
+    if (period === "year") return String(d.getFullYear()).padStart(4, "0");
+    return "life";
+  }
+  /// Ticked off in the period we are in now.
+  function goalDone(g) { return g.done === periodKey(g.period); }
+  /// A one-off goal finished in an earlier period: it moves to "Done earlier".
+  function doneEarlier(g) { return !g.repeats && !!g.done && !goalDone(g); }
+  /// What to work on now. One-off goals not done yet carry over until they are.
+  function goalsFor(period) { return data.goals.filter(function (g) { return g.period === period && !doneEarlier(g); }); }
+  function currentGoals() { return PERIODS.reduce(function (all, p) { return all.concat(goalsFor(p)); }, []); }
+  function goalsDoneEarlier() {
+    return data.goals.filter(doneEarlier).sort(function (a, b) { return a.done < b.done ? 1 : a.done > b.done ? -1 : b.created - a.created; });
+  }
+  function toggleGoal(id) {
+    change(function () { data.goals.forEach(function (g) { if (g.id === id) g.done = goalDone(g) ? null : periodKey(g.period); }); });
+  }
+  function removeGoal(id) { change(function () { data.goals = data.goals.filter(function (g) { return g.id !== id; }); }); }
+  /// "Mon 21 Dec", "Week 51", "November 2026", "2025": when a goal was done.
+  function periodLabel(period, key) {
+    if (!key) return "";
+    if (period === "day") return parseYmd(key).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
+    if (period === "week") return "Week " + isoWeek(key);
+    if (period === "month") return parseYmd(key + "-01").toLocaleDateString(undefined, { month: "long", year: "numeric" });
+    return key === "life" ? "Life" : key;
+  }
+
   function removeChore(id) { change(function () { data.chores = data.chores.filter(function (c) { return c.id !== id; }); }); }
   function removeSpend(id) { change(function () { data.spends = data.spends.filter(function (x) { return x.id !== id; }); }); }
 
@@ -342,6 +388,19 @@
       h("span", { class: "pay", text: "+" + money(c.pay) }));
   }
 
+  function goalRow(g, tag) {
+    var done = goalDone(g);
+    return h("button", {
+      type: "button", class: "check-row goal-row" + (done ? " done" : ""), "data-key": "goal-" + g.id + (tag ? "-h" : ""),
+      "aria-pressed": String(done), "aria-label": g.text + (tag ? ", " + PERIOD_TITLE[g.period] : "") + (g.repeats ? ", every " + g.period : ""),
+      onclick: function () { toggleGoal(g.id); }
+    },
+      h("span", { class: "tick" }, done ? icon(ICON.check, 13) : null),
+      tag ? h("span", { class: "day-tag goal-tag", text: PERIOD_TAG[g.period] }) : null,
+      h("span", { class: "name", text: g.text }),
+      g.repeats ? h("span", { class: "muted goal-rep", title: "Every " + g.period }, icon(ICON.repeat, 14)) : null);
+  }
+
   // ---------- Home ----------
 
   function renderHome() {
@@ -356,8 +415,9 @@
         h("p", { class: "sub", text: "Add the chores you get paid for, like taking out the trash on Monday, and anything you plan to spend. Your stats show up here." }),
         h("a", { class: "btn", href: "#week", text: "Open week plan" })));
       if (balance() > 0 || data.payouts.length) kids.push(balanceCard());
+      kids.push(homeGoals());
     } else {
-      kids.push(balanceCard(), ringSection(), checklist(), statTiles(), perDayChart(), tasksDone(), comparison(), savingsChart());
+      kids.push(balanceCard(), ringSection(), checklist(), homeGoals(), statTiles(), perDayChart(), tasksDone(), comparison(), savingsChart());
     }
     kids.push(h("a", { class: "btn solid block", href: "#split", text: "Open calculator" }));
     replace(root, kids);
@@ -427,6 +487,24 @@
             render();
           } }, icon(ui.showAll ? ICON.up : ICON.down, 16), ui.showAll ? "Show only today" : "Show the rest of the week (" + others.length + ")") : h("span"),
         h("a", { class: "link-btn", href: "#week", text: "Edit plan" })));
+  }
+
+  function homeGoals() {
+    var list = currentGoals();
+    var left = list.filter(function (g) { return !goalDone(g); }).length;
+    if (!list.length) {
+      return h("section", { class: "stack-8", "aria-label": "Goals" },
+        h("div", { class: "sec-title" }, h("h2", { text: "Goals" })),
+        h("a", { class: "goal-empty", href: "#goals", "data-key": "home-set-goals" },
+          h("span", { class: "goal-ic" }, icon(ICON.target, 18)),
+          h("span", { class: "spend-txt" }, h("b", { text: "Set your goals" }),
+            h("span", { class: "muted small", text: "For today, this week, this month, this year and life." })),
+          h("span", { class: "muted", "aria-hidden": "true", text: "›" })));
+    }
+    return h("section", { class: "stack-8", "aria-label": "Goals" },
+      h("div", { class: "sec-title" }, h("h2", { text: "Goals" }), h("span", { class: "strong", text: left ? left + " left" : "All done" })),
+      h("div", { class: "card list" }, list.map(function (g) { return goalRow(g, true); })),
+      h("div", { class: "row-between" }, h("span"), h("a", { class: "link-btn", href: "#goals", text: "Edit goals" })));
   }
 
   function statTiles() {
@@ -554,6 +632,104 @@
         h("button", { type: "button", class: "link-btn", "data-key": "add-spend", onclick: function () { openEditor("spend", null, day); } }, icon(ICON.plus, 16), "Add spending"))
     ]);
   }
+
+  // ---------- Goals page ----------
+
+  var goalsUI = { showEarlier: false };
+
+  function renderGoals() {
+    var now = new Date();
+    var sub = {
+      day: now.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" }),
+      week: "Week " + isoWeek(ymd(mondayOf(now))),
+      month: now.toLocaleDateString(undefined, { month: "long" }),
+      year: String(now.getFullYear()),
+      life: "No deadline"
+    };
+    var prompt = { day: "Add a goal for today", week: "Add a goal for this week", month: "Add a goal for this month", year: "Add a goal for this year", life: "Add a life goal" };
+    var kids = [pageHead(now.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" }), "Goals")];
+    PERIODS.forEach(function (p) {
+      var list = goalsFor(p), done = list.filter(goalDone).length;
+      kids.push(h("section", { class: "stack-8", "aria-label": PERIOD_TITLE[p] },
+        h("div", { class: "sec-title goal-head" },
+          h("h2", { class: "display" }, PERIOD_TITLE[p], " ", h("span", { class: "muted goal-sub", text: sub[p] })),
+          list.length ? h("span", { class: "small-13 strong" + (done === list.length ? " pos-text" : " muted"), text: done === list.length ? "All done" : done + " of " + list.length + " done" }) : null),
+        list.length ? h("div", { class: "card list" }, list.map(function (g) {
+          return h("div", { class: "item-row flat" }, goalRow(g, false),
+            h("button", { type: "button", class: "icon-btn", "aria-label": "Edit " + g.text, "data-key": "gedit-" + g.id, onclick: function () { openGoalDialog(g, p); } }, icon(ICON.pencil, 16)),
+            h("button", { type: "button", class: "icon-btn del", "aria-label": "Delete " + g.text, onclick: function () { removeGoal(g.id); } }, icon(ICON.cross, 16)));
+        })) : null,
+        h("button", { type: "button", class: "link-btn", "data-key": "add-goal-" + p, onclick: function () { openGoalDialog(null, p); } },
+          icon(ICON.plus, 16), list.length ? "Add goal" : prompt[p])));
+    });
+    var earlier = goalsDoneEarlier();
+    if (earlier.length) {
+      kids.push(h("section", { class: "stack-8", "aria-label": "Done earlier" },
+        h("div", { class: "row-between" },
+          h("button", { type: "button", class: "link-btn", "data-key": "goals-earlier", "aria-expanded": String(goalsUI.showEarlier),
+            onclick: function () { goalsUI.showEarlier = !goalsUI.showEarlier; render(); } },
+            icon(goalsUI.showEarlier ? ICON.up : ICON.down, 16), "Done earlier (" + earlier.length + ")"),
+          goalsUI.showEarlier ? h("button", { type: "button", class: "link-btn danger-link", onclick: function () {
+            if (!window.confirm("Clear goals done earlier?\n\nGoals you finished in earlier days, weeks, months and years are removed.")) return;
+            change(function () { data.goals = data.goals.filter(function (g) { return !doneEarlier(g); }); });
+          } }, "Clear") : null),
+        goalsUI.showEarlier ? h("div", { class: "card list" }, earlier.map(function (g) {
+          return h("div", { class: "item-row flat earlier" },
+            h("span", { class: "log-ic done-ic" }, icon(ICON.check, 13)),
+            h("span", { class: "spend-txt" }, h("s", { class: "muted", text: g.text }),
+              h("span", { class: "muted small", text: PERIOD_TAG[g.period] + " · " + periodLabel(g.period, g.done) })),
+            h("button", { type: "button", class: "icon-btn", "aria-label": "Not done yet: " + g.text, title: "Not done yet",
+              onclick: function () { toggleGoal(g.id); } }, icon(ICON.undo, 16)),
+            h("button", { type: "button", class: "icon-btn del", "aria-label": "Delete " + g.text, onclick: function () { removeGoal(g.id); } }, icon(ICON.cross, 16)));
+        })) : null));
+    }
+    replace($("view-goals"), kids);
+  }
+
+  var goalDialog = $("goal-dialog"), goalEditing = null;
+
+  function openGoalDialog(g, period) {
+    goalEditing = g ? g.id : null;
+    $("gd-title").textContent = g ? "Edit goal" : "New goal";
+    $("gd-text").value = g ? g.text : "";
+    var sel = $("gd-period"); sel.textContent = "";
+    PERIODS.forEach(function (p) { sel.appendChild(h("option", { value: p, text: PERIOD_TITLE[p] })); });
+    sel.value = g ? g.period : period;
+    $("gd-repeat").checked = !!(g && g.repeats);
+    $("gd-delete").hidden = !g;
+    updateGoalDialog();
+    goalDialog.showModal();
+    $("gd-text").focus();
+  }
+  function updateGoalDialog() {
+    var p = $("gd-period").value, life = p === "life";
+    $("gd-repeat-field").hidden = life;
+    $("gd-repeat-label").textContent = "Repeat every " + p;
+    $("gd-note").textContent = life ? "A life goal stays until you cross it off."
+      : $("gd-repeat").checked ? "Comes back unticked every new " + p + "."
+      : "Done once. If it isn't done when the " + p + " ends, it moves on to the next one.";
+  }
+  $("gd-period").addEventListener("change", updateGoalDialog);
+  $("gd-repeat").addEventListener("change", updateGoalDialog);
+  $("gd-cancel").addEventListener("click", function () { goalDialog.close(); });
+  $("gd-delete").addEventListener("click", function () { removeGoal(goalEditing); goalDialog.close(); });
+  $("goal-form").addEventListener("submit", function (e) {
+    e.preventDefault();
+    var text = $("gd-text").value.trim().slice(0, 120);
+    if (!text) { $("gd-text").focus(); return; }
+    var period = $("gd-period").value, repeats = period !== "life" && $("gd-repeat").checked;
+    change(function () {
+      var g = data.goals.filter(function (x) { return x.id === goalEditing; })[0];
+      if (g) {
+        // Moved to another period while done: keep it done, in the new period.
+        if (g.period !== period && goalDone(g)) g.done = periodKey(period);
+        g.text = text; g.period = period; g.repeats = repeats;
+      } else {
+        data.goals.push({ id: newId(), text: text, period: period, repeats: repeats, done: null, created: Date.now() });
+      }
+    });
+    goalDialog.close();
+  });
 
   // ---------- Calendar ----------
 
@@ -1072,6 +1248,7 @@
       kids.push(
         h("p", { class: "sub", text: "Connected to " + (cfg.name || cfg.host) + "." }),
         h("p", { class: "small-14 " + (cfg.error && !SyncClient.busy() ? "neg-text" : "muted"), role: "status", text: line }),
+        cfg.badCode ? reconnectBox() : null,
         h("div", { class: "row-gap" },
           h("button", { type: "button", class: "btn", "data-key": "sync-now", disabled: SyncClient.busy(),
             onclick: function () { SyncClient.syncNow(); } }, "Sync now"),
@@ -1106,6 +1283,23 @@
           syncUI.working ? "Connecting…" : "Connect"));
     }
     replace(box, kids);
+  }
+
+  function reconnectBox() {
+    var code = h("input", { type: "text", id: "sync-newcode", autocomplete: "off", autocapitalize: "characters", spellcheck: "false",
+      placeholder: "ABCD-EFGH", value: syncUI.code, oninput: function (e) { syncUI.code = e.target.value; } });
+    function go() {
+      if (!syncUI.code.trim()) { code.focus(); return; }
+      syncUI.working = true; syncUI.error = ""; renderSync();
+      SyncClient.reconnect(syncUI.code).then(function () { syncUI.code = ""; }, function (e) { syncUI.error = e.message; })
+        .finally(function () { syncUI.working = false; renderSync(); });
+    }
+    code.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); go(); } });
+    return h("div", { class: "stack-8" },
+      h("div", { class: "field" }, h("label", { class: "cap", for: "sync-newcode", text: "New pairing code" }), code),
+      syncUI.error ? h("p", { class: "small-14 neg-text", role: "alert", text: syncUI.error }) : null,
+      h("button", { type: "button", class: "btn solid", "data-key": "sync-reconnect", disabled: syncUI.working, onclick: go },
+        syncUI.working ? "Connecting…" : "Reconnect"));
   }
 
   function connect() {
@@ -1147,11 +1341,11 @@
 
   function currentTab() {
     var t = location.hash.replace("#", "");
-    return t === "week" || t === "calendar" || t === "card" || t === "split" ? t : "home";
+    return t === "week" || t === "goals" || t === "calendar" || t === "card" || t === "split" ? t : "home";
   }
   function showTab() {
     var tab = currentTab();
-    ["home", "week", "calendar", "card", "split"].forEach(function (name) {
+    ["home", "week", "goals", "calendar", "card", "split"].forEach(function (name) {
       $("view-" + name).hidden = name !== tab;
     });
     document.querySelectorAll(".tabs .tab").forEach(function (a) {
@@ -1172,6 +1366,7 @@
     var active = document.activeElement && document.activeElement.getAttribute && document.activeElement.getAttribute("data-key");
     renderHome();
     renderWeek();
+    renderGoals();
     renderCalendar();
     renderCard();
     B.setWeekEarnings(earned());
@@ -1203,6 +1398,7 @@
       payouts: data.payouts.map(function (p) { return { id: p.id, m: m("payouts/" + p.id), date: ms(p.date), amount: p.amount }; }),
       card: data.card.map(function (t) { return { id: t.id, m: m("card/" + t.id), date: ms(t.date), kind: t.kind, name: t.name, amount: t.amount, category: t.category || "" }; }),
       history: data.history.map(function (r) { return { id: r.start, m: m("history/" + r.start), start: r.start, earned: r.earned || 0, spent: r.spent || 0, done: r.done || 0, total: r.total || 0, saved: r.saved || 0 }; }),
+      goals: data.goals.map(function (g) { return { id: g.id, m: m("goals/" + g.id), text: g.text, period: g.period, repeats: !!g.repeats, done: g.done || null, created: g.created }; }),
       tombs: meta.tombs
     };
   }
@@ -1228,7 +1424,19 @@
       data.goal = d.goal.target > 0 ? { name: d.goal.name, target: d.goal.target } : null;
       stamps.week = d.week.m; stamps.adjust = d.adjust.m; stamps.goal = d.goal.m;
       if (d.budget) { B.importBudget(d.budget); stamps.budget = d.budget.m; } else stamps.budget = SyncMeta.get().stamps.budget || 0;
-      SyncMeta.set({ stamps: stamps, tombs: d.tombs || {}, resets: d.resets });
+      var tombs = d.tombs || {};
+      if (Array.isArray(d.goals)) {
+        data.goals = d.goals.filter(function (g) { return PERIODS.indexOf(g.period) >= 0; }).map(function (g) {
+          stamps["goals/" + g.id] = g.m;
+          return { id: g.id, text: g.text, period: g.period, repeats: !!g.repeats, done: g.done || null, created: g.created };
+        });
+      } else {
+        // A laptop app from before goals: keep ours as they were.
+        var old = SyncMeta.get();
+        Object.keys(old.stamps).forEach(function (k) { if (k.indexOf("goals/") === 0) stamps[k] = old.stamps[k]; });
+        Object.keys(old.tombs).forEach(function (k) { if (k.indexOf("goals/") === 0) tombs[k] = Math.max(tombs[k] || 0, old.tombs[k]); });
+      }
+      SyncMeta.set({ stamps: stamps, tombs: tombs, resets: d.resets });
       save();
     });
     // Our clock may already be in a newer week than the Mac's.

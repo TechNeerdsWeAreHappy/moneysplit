@@ -290,7 +290,7 @@ input:focus-visible, select:focus-visible, button:focus-visible {
 .row-between { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 
 .tabs {
-  display: grid; grid-template-columns: repeat(5, minmax(0, 1fr));
+  display: grid; grid-template-columns: repeat(6, minmax(0, 1fr));
   padding: 4px; border-radius: 12px; background: var(--track);
   position: sticky; top: max(8px, env(safe-area-inset-top, 0px)); z-index: 5;
 }
@@ -540,7 +540,10 @@ dialog .sub { margin: 0; font-size: 14px; }
 .neg-text { color: var(--bad); }
 #card-dialog form > .stack-12 .field, #card-dialog .field { display: flex; flex-direction: column; gap: 6px; }
 @media (max-width: 420px) {
-  .tab { font-size: 12px; }
+  .tab { font-size: 12px; letter-spacing: -0.2px; }
+}
+@media (max-width: 370px) {
+  .tab { font-size: 11px; }
 }
 .card-row.deposit .log-ic { background: var(--accent); color: var(--accent-ink); }
 .log-row.deposit .log-ic { color: var(--accent); }
@@ -570,3 +573,17 @@ dialog .sub { margin: 0; font-size: 14px; }
 .sync-box p { margin: 0; }
 .sync-box .field { display: flex; flex-direction: column; gap: 6px; }
 .row-gap { display: flex; flex-wrap: wrap; gap: 8px; }
+
+/* Goals */
+a.goal-empty { text-decoration: none; }
+.goal-head h2 .goal-sub { font-family: var(--font-body, inherit); font-size: 13px; font-weight: 400; margin-left: 4px; }
+.goal-row .goal-tag { width: 44px; }
+.goal-row .name { overflow-wrap: anywhere; padding: 8px 0; }
+.goal-rep { display: flex; flex: none; }
+.item-row.flat { border-radius: 0; }
+.item-row.earlier { gap: 12px; padding-left: 14px; min-height: 52px; }
+.item-row.earlier s { text-decoration: line-through; }
+.done-ic { background: var(--accent); color: var(--accent-ink); opacity: .7; }
+.pos-text { color: var(--accent); }
+.danger-link { color: var(--bad); }
+#goal-dialog .field { display: flex; flex-direction: column; gap: 6px; }

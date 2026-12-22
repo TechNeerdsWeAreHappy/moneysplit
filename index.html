@@ -30,6 +30,7 @@
   <nav class="tabs" aria-label="Main">
     <a href="#home" class="tab" data-tab="home">Home</a>
     <a href="#week" class="tab" data-tab="week">Week</a>
+    <a href="#goals" class="tab" data-tab="goals">Goals</a>
     <a href="#calendar" class="tab" data-tab="calendar">Calendar</a>
     <a href="#card" class="tab" data-tab="card">Card</a>
     <a href="#split" class="tab" data-tab="split">Split</a>
@@ -40,6 +41,9 @@
 
   <!-- Week plan: chores you get paid for and planned spending. Built by tracker.js. -->
   <section class="view" id="view-week" aria-label="Week plan" hidden></section>
+
+  <!-- Goals: for today, this week, this month, this year and life. Built by tracker.js. -->
+  <section class="view" id="view-goals" aria-label="Goals" hidden></section>
 
   <!-- Calendar: what you did each day, by day, week, month or year. Built by tracker.js. -->
   <section class="view" id="view-calendar" aria-label="Calendar" hidden></section>
@@ -151,6 +155,28 @@
     <div class="ed-actions">
       <button class="btn" type="button" id="ed-cancel">Cancel</button>
       <button class="btn solid" type="submit" id="ed-save">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="goal-dialog" aria-labelledby="gd-title">
+  <form method="dialog" id="goal-form">
+    <h2 id="gd-title">New goal</h2>
+    <div class="field">
+      <label class="cap" for="gd-text">Goal</label>
+      <input type="text" id="gd-text" maxlength="120" autocomplete="off" placeholder="e.g. Read 20 pages" required>
+    </div>
+    <div class="field">
+      <label class="cap" for="gd-period">When</label>
+      <select id="gd-period"></select>
+    </div>
+    <label class="check-field" id="gd-repeat-field"><input type="checkbox" id="gd-repeat"> <span id="gd-repeat-label">Repeat every day</span></label>
+    <p id="gd-note" class="small-14 muted"></p>
+    <div class="ed-actions">
+      <button class="btn danger-btn" type="button" id="gd-delete" hidden>Delete</button>
+      <span class="grow"></span>
+      <button class="btn" type="button" id="gd-cancel">Cancel</button>
+      <button class="btn solid" type="submit">Save</button>
     </div>
   </form>
 </dialog>
