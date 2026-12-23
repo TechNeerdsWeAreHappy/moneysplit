@@ -142,16 +142,22 @@
         <label class="cap" for="ed-amount" id="ed-amount-label">Pays</label>
         <input type="text" inputmode="decimal" id="ed-amount" autocomplete="off" placeholder="0">
       </div>
-      <div class="field">
+      <div class="field" id="ed-day-field">
         <label class="cap" for="ed-day">Day</label>
         <select id="ed-day"></select>
       </div>
     </div>
+    <fieldset class="field" id="ed-days-field">
+      <legend class="cap">Days</legend>
+      <div class="day-toggles" id="ed-days"></div>
+      <button type="button" class="link-btn" id="ed-all-days">Every day</button>
+      <p id="ed-days-note" class="small-14 muted"></p>
+    </fieldset>
     <div class="field" id="ed-cat-field">
       <label class="cap" for="ed-cat">Category</label>
       <select id="ed-cat"></select>
     </div>
-    <label class="check-field" id="ed-done-field"><input type="checkbox" id="ed-done"> Done this week</label>
+    <label class="check-field" id="ed-done-field"><input type="checkbox" id="ed-done"> <span id="ed-done-label">Done this week</span></label>
     <div class="ed-actions">
       <button class="btn" type="button" id="ed-cancel">Cancel</button>
       <button class="btn solid" type="submit" id="ed-save">Save</button>
@@ -172,6 +178,11 @@
     </div>
     <label class="check-field" id="gd-repeat-field"><input type="checkbox" id="gd-repeat"> <span id="gd-repeat-label">Repeat every day</span></label>
     <p id="gd-note" class="small-14 muted"></p>
+    <div class="field">
+      <label class="cap" for="gd-reward">Pays (optional)</label>
+      <input type="text" inputmode="decimal" id="gd-reward" autocomplete="off" placeholder="0">
+    </div>
+    <p id="gd-reward-note" class="small-14 muted"></p>
     <div class="ed-actions">
       <button class="btn danger-btn" type="button" id="gd-delete" hidden>Delete</button>
       <span class="grow"></span>
@@ -215,6 +226,47 @@
   </form>
 </dialog>
 
+<dialog id="regular-dialog" aria-labelledby="rd-title">
+  <form method="dialog" id="regular-form">
+    <h2 id="rd-title">Regular payment</h2>
+    <div class="seg-control" role="radiogroup" aria-label="Type">
+      <label><input type="radio" name="rd-type" value="out" checked><span>Money out</span></label>
+      <label><input type="radio" name="rd-type" value="in"><span>Money in</span></label>
+    </div>
+    <div class="field">
+      <label class="cap" for="rd-name" id="rd-name-label">What for?</label>
+      <input type="text" id="rd-name" maxlength="60" autocomplete="off" required>
+    </div>
+    <div class="ed-row">
+      <div class="field">
+        <label class="cap" for="rd-amount">Amount</label>
+        <input type="text" inputmode="decimal" id="rd-amount" autocomplete="off" placeholder="0">
+      </div>
+      <div class="field" id="rd-cat-field">
+        <label class="cap" for="rd-cat">Category</label>
+        <select id="rd-cat"></select>
+      </div>
+    </div>
+    <div class="ed-row">
+      <div class="field">
+        <label class="cap" for="rd-every">How often</label>
+        <select id="rd-every"><option value="week">Every week</option><option value="month">Every month</option></select>
+      </div>
+      <div class="field">
+        <label class="cap" for="rd-day">Day</label>
+        <select id="rd-day"></select>
+      </div>
+    </div>
+    <p id="rd-note" class="small-14 muted"></p>
+    <div class="ed-actions">
+      <button class="btn danger-btn" type="button" id="rd-delete" hidden>Delete</button>
+      <span class="grow"></span>
+      <button class="btn" type="button" id="rd-cancel">Cancel</button>
+      <button class="btn solid" type="submit">Save</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="card-dialog" aria-labelledby="cd-title">
   <form method="dialog" id="card-form">
     <h2 id="cd-title">Add purchase</h2>
@@ -238,9 +290,10 @@
       <label class="cap" for="cd-date">When</label>
       <input type="datetime-local" id="cd-date">
     </div>
+    <button type="button" class="link-btn" id="cd-all" hidden>All</button>
     <p id="cd-after" class="small-14 muted"></p>
     <div class="ed-actions">
-      <button class="btn danger-btn" type="button" id="cd-remove" hidden>Remove goal</button>
+      <button class="btn danger-btn" type="button" id="cd-remove" hidden>Delete goal</button>
       <span class="grow"></span>
       <button class="btn" type="button" id="cd-cancel">Cancel</button>
       <button class="btn solid" type="submit">Save</button>

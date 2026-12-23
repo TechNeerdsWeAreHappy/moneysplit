@@ -111,7 +111,7 @@
   function swiftNumber(n) { return Number.isInteger(n) ? n.toFixed(1) : String(n); }
 
   function emptyData() {
-    return { chores: [], spends: [], history: [], weekStart: ymd(mondayOf(new Date())), carriedBalance: 0, payouts: [], log: [], card: [], goal: null, goals: [], balanceModel: 2 };
+    return { chores: [], spends: [], history: [], weekStart: ymd(mondayOf(new Date())), carriedBalance: 0, payouts: [], log: [], card: [], goal: null, goals: [], pots: [], potMoves: [], regulars: [], balanceModel: 2 };
   }
 
   function load() {
@@ -122,7 +122,9 @@
         var num = function (v) { v = Number(v); return isFinite(v) && v >= 0 ? v : 0; };
         var day = function (v) { v = Math.round(Number(v)); return v >= 0 && v <= 6 ? v : 0; };
         if (Array.isArray(saved.chores)) d.chores = saved.chores.map(function (c) {
-          return { id: String(c.id || newId()), day: day(c.day), name: String(c.name || "").slice(0, 60), pay: num(c.pay), done: c.done === true, paid: c.paid === true };
+          var r = { id: String(c.id || newId()), day: day(c.day), name: String(c.name || "").slice(0, 60), pay: num(c.pay), done: c.done === true, paid: c.paid === true };
+          if (c.group) r.group = String(c.group);
+          return r;
         });
         if (Array.isArray(saved.spends)) d.spends = saved.spends.map(function (x) {
           return { id: String(x.id || newId()), day: day(x.day), name: String(x.name || "").slice(0, 60), amount: num(x.amount), category: String(x.category || "") };
@@ -143,7 +145,23 @@
         if (Array.isArray(saved.goals)) {
           d.goals = saved.goals.filter(function (g) { return g && PERIODS.indexOf(g.period) >= 0; }).map(function (g) {
             return { id: String(g.id || newId()), text: String(g.text || "").slice(0, 120), period: g.period, repeats: g.repeats === true && g.period !== "life",
-              done: typeof g.done === "string" ? g.done : null, created: Number(g.created) || Date.now() };
+              done: typeof g.done === "string" ? g.done : null, created: Number(g.created) || Date.now(), reward: num(g.reward) };
+          });
+        }
+        if (Array.isArray(saved.pots)) {
+          d.pots = saved.pots.filter(function (x) { return x && x.id && num(x.target) > 0; }).map(function (x) {
+            return { id: String(x.id), name: String(x.name || "").slice(0, 40), target: num(x.target), created: Number(x.created) || Date.now() };
+          });
+        }
+        if (Array.isArray(saved.potMoves)) {
+          d.potMoves = saved.potMoves.filter(function (x) { return x && x.id && x.pot && typeof x.date === "string" && isFinite(Number(x.amount)); }).map(function (x) {
+            return { id: String(x.id), date: x.date, pot: String(x.pot), amount: Number(x.amount) };
+          });
+        }
+        if (Array.isArray(saved.regulars)) {
+          d.regulars = saved.regulars.filter(function (x) { return x && x.id && (x.every === "week" || x.every === "month"); }).map(function (x) {
+            return { id: String(x.id), name: String(x.name || "").slice(0, 60), amount: num(x.amount), moneyIn: x.moneyIn === true,
+              category: String(x.category || ""), every: x.every, day: Math.round(Number(x.day)) || 0, start: Number(x.start) || Date.now() };
           });
         }
         if (Array.isArray(saved.log)) {
@@ -151,6 +169,7 @@
             .map(function (e) {
               var r = { id: String(e.id || newId()), date: e.date, kind: e.kind, name: String(e.name || ""), amount: num(e.amount), choreId: e.choreId || null };
               if (e.goalId) r.goalId = e.goalId;
+              if (e.category) r.category = String(e.category);
               return r;
             });
         } else {
@@ -191,7 +210,7 @@
   // What was last saved, to see which records a change touched.
   var snapshot = JSON.parse(JSON.stringify(data));
 
-  var LISTS = { chores: "id", spends: "id", log: "id", payouts: "id", card: "id", history: "start", goals: "id" };
+  var LISTS = { chores: "id", spends: "id", log: "id", payouts: "id", card: "id", history: "start", goals: "id", pots: "id", potMoves: "id", regulars: "id" };
   function stampChanges() {
     Object.keys(LISTS).forEach(function (kind) {
       var key = LISTS[kind], before = {};
@@ -231,12 +250,16 @@
   function earned() { return sum(data.chores, function (c) { return c.done ? c.pay : 0; }); }
   function doneCount() { return data.chores.filter(function (c) { return c.done; }).length; }
   function spent() { var t = todayIndex(); return sum(data.spends, function (x) { return x.day <= t ? x.amount : 0; }); }
-  /// What you have earned and not been paid yet: every chore in the log minus every payout.
+  /// Adds to the balance: a chore done or a goal with a reward.
+  function earns(e) { return e.kind === "chore" || e.kind === "goal"; }
+  /// What you have earned and not been paid yet: every chore and goal reward in the log minus every payout.
   /// Worked out from the log, so devices that sync can't lose or double money.
   function balance() {
-    return data.carriedBalance + sum(data.log, function (e) { return e.kind === "chore" ? e.amount : 0; })
+    return data.carriedBalance + sum(data.log, function (e) { return earns(e) ? e.amount : 0; })
       - sum(data.payouts, function (p) { return p.amount; });
   }
+  /// A reward already covered by a payout: unticking its goal doesn't take the money back.
+  function paidOut(e) { return e.amount > 0 && data.payouts.some(function (p) { return p.date >= e.date; }); }
 
   function lastWeek() {
     var last = data.history[data.history.length - 1];
@@ -255,6 +278,8 @@
   // ---------- actions ----------
 
   function rollOverIfNeeded() {
+    migrateLegacyGoal();
+    runRegulars();
     var mondayDate = mondayOf(new Date()), monday = ymd(mondayDate);
     if (monday <= data.weekStart) return false;
     // Changes made while closing the week are dated to the start of the new week, so a chore
@@ -272,7 +297,7 @@
     data.spends.forEach(function (x) {
       var day = addDays(parseYmd(data.weekStart), x.day); day.setHours(12);
       // Same id on every device that closes this week.
-      data.log.push({ id: derivedId("spend|" + data.weekStart + "|" + x.id), date: day.toISOString(), kind: "spend", name: x.name, amount: x.amount, choreId: null });
+      data.log.push({ id: derivedId("spend|" + data.weekStart + "|" + x.id), date: day.toISOString(), kind: "spend", name: x.name, amount: x.amount, choreId: null, category: x.category || "" });
     });
     data.chores.forEach(function (c) { c.done = false; c.paid = false; });
     data.weekStart = monday;
@@ -366,12 +391,15 @@
         var logId = goalLogId(g.id, g.done), at = -1;
         for (var i = data.log.length - 1; i >= 0; i--) { if (data.log[i].id === logId) { at = i; break; } }
         if (at < 0) for (var j = data.log.length - 1; j >= 0; j--) { if (data.log[j].goalId === g.id) { at = j; break; } }
-        if (at >= 0) data.log.splice(at, 1);
+        if (at >= 0 && !paidOut(data.log[at])) data.log.splice(at, 1);
         g.done = null;
       } else {
-        var key = periodKey(g.period);
+        var key = periodKey(g.period), entryId = goalLogId(g.id, key);
         g.done = key;
-        data.log.push({ id: goalLogId(g.id, key), date: new Date().toISOString(), kind: "goal", name: g.text, amount: 0, choreId: null, goalId: g.id });
+        // Ticked again after a payout kept the entry: it's still there, and pays only once.
+        if (!data.log.some(function (e) { return e.id === entryId; })) {
+          data.log.push({ id: entryId, date: new Date().toISOString(), kind: "goal", name: g.text, amount: g.reward || 0, choreId: null, goalId: g.id });
+        }
       }
     });
   }
@@ -386,6 +414,152 @@
   }
 
   function removeChore(id) { change(function () { data.chores = data.chores.filter(function (c) { return c.id !== id; }); }); }
+
+  // ---------- chores on several days: one chore per day, sharing a group ----------
+
+  function groupOf(c) {
+    return data.chores.filter(function (x) { return c.group ? x.group === c.group : x.id === c.id; });
+  }
+  function daysOf(c) {
+    var seen = {};
+    groupOf(c).forEach(function (x) { seen[x.day] = true; });
+    return Object.keys(seen).map(Number).sort();
+  }
+  /// "Every day", "Mo, We, Fr": for a chore on several days, null otherwise.
+  function daysNote(c) {
+    if (!c.group) return null;
+    var days = daysOf(c);
+    if (days.length < 2) return null;
+    return days.length === 7 ? "Every day" : days.map(function (d) { return DAYS[d].slice(0, 2); }).join(", ");
+  }
+  function setGroup(c, g) { if (g) c.group = g; else delete c.group; }
+  /// Changes a chore's name, pay and tick, keeping the calendar and balance right.
+  function updateChore(c, name, pay, done) {
+    var was = c.done, oldPay = c.pay;
+    c.name = name; c.pay = pay; c.done = done;
+    logDone(c, was);
+    // Changing what a ticked, unpaid chore pays changes what it earned this week.
+    if (c.done && was && !c.paid && oldPay !== pay) {
+      for (var i = data.log.length - 1; i >= 0; i--) {
+        if (data.log[i].choreId === c.id && new Date(data.log[i].date) >= parseYmd(data.weekStart)) { data.log[i].amount = pay; break; }
+      }
+    }
+  }
+  /// Saves a chore on the chosen days. Name and pay change on every day; done only on the one being
+  /// edited, which keeps its id (and ticks) when it moves day. Days no longer chosen lose their copy.
+  /// Mirrors TrackerStore.saveChore.
+  function saveChore(id, name, pay, done, days) {
+    if (!days.length) return;
+    var c = data.chores.filter(function (x) { return x.id === id; })[0];
+    var members = c ? groupOf(c) : [];
+    var group = days.length > 1 ? ((c && c.group) || newId()) : null;
+    var covered = {}, remove = {};
+    if (c) {
+      var taken = {};
+      members.forEach(function (m) { if (m.id !== c.id) taken[m.day] = true; });
+      var day = days.indexOf(c.day) >= 0 ? c.day : days.filter(function (d) { return !taken[d]; })[0];
+      if (day === undefined) remove[c.id] = true;
+      else { c.day = day; setGroup(c, group); updateChore(c, name, pay, done); covered[day] = true; }
+    }
+    members.forEach(function (m) {
+      if (c && m.id === c.id) return;
+      if (days.indexOf(m.day) >= 0 && !covered[m.day]) { covered[m.day] = true; setGroup(m, group); updateChore(m, name, pay, m.done); }
+      else remove[m.id] = true;
+    });
+    days.forEach(function (d) {
+      if (covered[d]) return;
+      var n = { id: newId(), day: d, name: name, pay: pay, done: false, paid: false };
+      setGroup(n, group);
+      data.chores.push(n);
+    });
+    data.chores = data.chores.filter(function (x) { return !remove[x.id]; });
+  }
+
+  // ---------- savings goals: money set aside on the card ----------
+
+  function saved(potId) { return sum(data.potMoves, function (x) { return x.pot === potId ? x.amount : 0; }); }
+  function setAside() { return sum(data.pots, function (p) { return Math.max(saved(p.id), 0); }); }
+  function freeMoney() { return cardBalance() - setAside(); }
+  function potLeft(p) { return Math.max(p.target - Math.max(saved(p.id), 0), 0); }
+  function weeksToGo(p) {
+    var left = potLeft(p), week = possible();
+    return left > 0 && week > 0 ? Math.ceil(left / week) : null;
+  }
+  function deletePot(id) {
+    data.pots = data.pots.filter(function (p) { return p.id !== id; });
+    data.potMoves = data.potMoves.filter(function (x) { return x.pot !== id; });
+  }
+  /// The single savings goal from before becomes one of the list, with the card balance (up to the
+  /// target) set aside for it. Same ids as the Mac app, so both devices agree.
+  function migrateLegacyGoal() {
+    var g = data.goal;
+    if (!g) return;
+    var id = derivedId("pot|legacy|" + g.name + "|" + swiftNumber(g.target));
+    if (g.target > 0 && !data.pots.some(function (p) { return p.id === id; })) {
+      data.pots.push({ id: id, name: g.name, target: g.target, created: Date.now() });
+      var amount = Math.min(Math.max(cardBalance(), 0), g.target);
+      if (amount > 0) data.potMoves.push({ id: derivedId("potmove|legacy|" + id), date: new Date().toISOString(), pot: id, amount: amount });
+    }
+    data.goal = null;
+    save();
+  }
+
+  // ---------- regular payments: added to the card on their day ----------
+
+  /// Same id on every device that adds this payment for this day. Must match TrackerStore.regularID.
+  function regularId(id, day) { return derivedId("regular|" + id + "|" + ymd(day)); }
+  function isPaymentDay(r, d) {
+    if (r.every === "week") return (d.getDay() + 6) % 7 === r.day;
+    var last = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+    return d.getDate() === Math.min(r.day, last);
+  }
+  /// Days the payment is due from `from` through `through`, never before it started.
+  function paymentDays(r, from, through) {
+    var out = [], first = startOfDay(from), started = startOfDay(new Date(r.start)), last = startOfDay(through);
+    for (var day = first > started ? first : started; day <= last; day = addDays(day, 1)) if (isPaymentDay(r, day)) out.push(day);
+    return out;
+  }
+  function nextPaymentDay(r) {
+    var tomorrow = addDays(startOfDay(new Date()), 1), started = startOfDay(new Date(r.start));
+    return paymentDays(r, tomorrow > started ? tomorrow : started, addDays(tomorrow, 62))[0] || null;
+  }
+  /// Adds every payment that is due (up to 90 days back) and not on the card yet. A payment deleted
+  /// from the statement isn't added again, and nothing comes back from before a reset.
+  function runRegulars(now) {
+    if (!data.regulars.length) return false;
+    now = now || new Date();
+    var today = startOfDay(now), meta = SyncMeta.get();
+    var floor = Math.max(meta.resets.card || 0, meta.resets.full || 0), have = {}, added = false;
+    data.card.forEach(function (t) { have[t.id] = true; });
+    data.regulars.forEach(function (r) {
+      if (!(r.amount > 0)) return;
+      paymentDays(r, addDays(today, -90), today).forEach(function (day) {
+        var id = regularId(r.id, day);
+        if (have[id] || meta.tombs["card/" + id]) return;
+        // Dated to the day it was due (not to now), so a deletion on another device always wins.
+        var stamp = Math.max(day.getTime(), r.start);
+        if (stamp < floor) return;
+        var at = new Date(day.getTime()); at.setHours(6);
+        SyncMeta.withStamp(stamp, function () {
+          data.card.push({ id: id, date: at.toISOString(), kind: r.moneyIn ? "deposit" : "purchase", name: r.name,
+            amount: r.moneyIn ? r.amount : -r.amount, category: r.moneyIn ? "" : r.category });
+          save();
+        });
+        have[id] = true; added = true;
+      });
+    });
+    if (added) { data.card.sort(function (a, b) { return a.date < b.date ? -1 : 1; }); save(); }
+    return added;
+  }
+  /// "Every Monday", "Every month on the 15th", "Every month on the last day".
+  function ordinal(n) {
+    var t = n % 100, u = n % 10;
+    return n + (t >= 11 && t <= 13 ? "th" : u === 1 ? "st" : u === 2 ? "nd" : u === 3 ? "rd" : "th");
+  }
+  function regularSchedule(r) {
+    if (r.every === "week") return "Every " + DAYS[r.day];
+    return r.day >= 31 ? "Every month on the last day" : "Every month on the " + ordinal(r.day);
+  }
   function removeSpend(id) { change(function () { data.spends = data.spends.filter(function (x) { return x.id !== id; }); }); }
 
   // ---------- shared pieces ----------
@@ -396,7 +570,7 @@
       extra || null);
   }
 
-  function checkRow(c, dayLabel) {
+  function checkRow(c, dayLabel, note) {
     return h("button", {
       type: "button", class: "check-row" + (c.done ? " done" : ""), "data-key": "chk-" + c.id + (dayLabel ? "-d" : ""),
       "aria-pressed": String(c.done),
@@ -405,7 +579,8 @@
     },
       h("span", { class: "tick" }, c.done ? icon(ICON.check, 13) : null),
       dayLabel ? h("span", { class: "day-tag", text: dayLabel }) : null,
-      h("span", { class: "name", text: c.name }),
+      note ? h("span", { class: "name with-note" }, h("span", { text: c.name }), h("span", { class: "muted small row-note" }, icon(ICON.repeat, 11), note))
+        : h("span", { class: "name", text: c.name }),
       h("span", { class: "pay", text: "+" + money(c.pay) }));
   }
 
@@ -413,13 +588,14 @@
     var done = goalDone(g);
     return h("button", {
       type: "button", class: "check-row goal-row" + (done ? " done" : ""), "data-key": "goal-" + g.id + (tag ? "-h" : ""),
-      "aria-pressed": String(done), "aria-label": g.text + (tag ? ", " + PERIOD_TITLE[g.period] : "") + (g.repeats ? ", every " + g.period : ""),
+      "aria-pressed": String(done), "aria-label": g.text + (tag ? ", " + PERIOD_TITLE[g.period] : "") + (g.repeats ? ", every " + g.period : "") + (g.reward > 0 ? ", pays " + money(g.reward) : ""),
       onclick: function () { toggleGoal(g.id); }
     },
       h("span", { class: "tick" }, done ? icon(ICON.check, 13) : null),
       tag ? h("span", { class: "day-tag goal-tag", text: PERIOD_TAG[g.period] }) : null,
       h("span", { class: "name", text: g.text }),
-      g.repeats ? h("span", { class: "muted goal-rep", title: "Every " + g.period }, icon(ICON.repeat, 14)) : null);
+      g.repeats ? h("span", { class: "muted goal-rep", title: "Every " + g.period }, icon(ICON.repeat, 14)) : null,
+      g.reward > 0 ? h("span", { class: "pay", text: "+" + money(g.reward) }) : null);
   }
 
   // ---------- Home ----------
@@ -627,9 +803,9 @@
     }));
     var cs = choresOn(day), ss = spendsOn(day);
     var choreRows = cs.map(function (c) {
-      return h("div", { class: "item-row" }, checkRow(c, null),
+      return h("div", { class: "item-row" }, checkRow(c, null, daysNote(c)),
         h("button", { type: "button", class: "icon-btn", "aria-label": "Edit " + c.name, "data-key": "edit-" + c.id, onclick: function () { openEditor("chore", c); } }, icon(ICON.pencil, 16)),
-        h("button", { type: "button", class: "icon-btn del", "aria-label": "Delete " + c.name, onclick: function () { removeChore(c.id); } }, icon(ICON.cross, 16)));
+        h("button", { type: "button", class: "icon-btn del", "aria-label": "Delete " + c.name + (c.group ? " on " + DAYS[c.day] : ""), onclick: function () { removeChore(c.id); } }, icon(ICON.cross, 16)));
     });
     var cats = B.categories().map(function (c) { return c.name.toLowerCase(); });
     var spendRows = ss.map(function (x) {
@@ -722,6 +898,7 @@
     PERIODS.forEach(function (p) { sel.appendChild(h("option", { value: p, text: PERIOD_TITLE[p] })); });
     sel.value = g ? g.period : period;
     $("gd-repeat").checked = !!(g && g.repeats);
+    $("gd-reward").value = g && g.reward > 0 ? B.plain(g.reward) : "";
     $("gd-delete").hidden = !g;
     updateGoalDialog();
     goalDialog.showModal();
@@ -734,9 +911,14 @@
     $("gd-note").textContent = life ? "A life goal stays until you cross it off."
       : $("gd-repeat").checked ? "Comes back unticked every new " + p + "."
       : "Done once. If it isn't done when the " + p + " ends, it moves on to the next one.";
+    var reward = B.parse($("gd-reward").value);
+    $("gd-reward-note").textContent = reward > 0
+      ? "Crossing it off adds " + money(reward) + " to To be paid, like a chore" + (!life && $("gd-repeat").checked ? ", every " + p : "") + "."
+      : "Money it adds to To be paid when you cross it off.";
   }
   $("gd-period").addEventListener("change", updateGoalDialog);
   $("gd-repeat").addEventListener("change", updateGoalDialog);
+  $("gd-reward").addEventListener("input", updateGoalDialog);
   $("gd-cancel").addEventListener("click", function () { goalDialog.close(); });
   $("gd-delete").addEventListener("click", function () { removeGoal(goalEditing); goalDialog.close(); });
   $("goal-form").addEventListener("submit", function (e) {
@@ -744,14 +926,20 @@
     var text = $("gd-text").value.trim().slice(0, 120);
     if (!text) { $("gd-text").focus(); return; }
     var period = $("gd-period").value, repeats = period !== "life" && $("gd-repeat").checked;
+    var reward = Math.max(B.parse($("gd-reward").value), 0);
     change(function () {
       var g = data.goals.filter(function (x) { return x.id === goalEditing; })[0];
       if (g) {
+        // Changing what a ticked goal pays changes what it earned, unless that was paid out already.
+        if (reward !== (g.reward || 0) && goalDone(g)) {
+          var id = goalLogId(g.id, g.done);
+          data.log.forEach(function (e) { if (e.id === id && !paidOut(e)) e.amount = reward; });
+        }
         // Moved to another period while done: keep it done, in the new period.
         if (g.period !== period && goalDone(g)) g.done = periodKey(period);
-        g.text = text; g.period = period; g.repeats = repeats;
+        g.text = text; g.period = period; g.repeats = repeats; g.reward = reward;
       } else {
-        data.goals.push({ id: newId(), text: text, period: period, repeats: repeats, done: null, created: Date.now() });
+        data.goals.push({ id: newId(), text: text, period: period, repeats: repeats, done: null, created: Date.now(), reward: reward });
       }
     });
     goalDialog.close();
@@ -785,7 +973,7 @@
     if (ymd(mondayOf(day)) === data.weekStart && startOfDay(day) <= startOfDay(new Date())) {
       spendsOn((day.getDay() + 6) % 7).forEach(function (x) {
         var at = startOfDay(day); at.setHours(12);
-        list.push({ id: x.id, date: at.toISOString(), kind: "spend", name: x.name, amount: x.amount });
+        list.push({ id: x.id, date: at.toISOString(), kind: "spend", name: x.name, amount: x.amount, category: x.category });
       });
     }
     data.payouts.forEach(function (p) {
@@ -795,7 +983,7 @@
     data.card.forEach(function (t) {
       if ((t.kind !== "purchase" && t.kind !== "deposit") || ymd(new Date(t.date)) !== key) return;
       list.push({ id: t.id, date: t.date, kind: t.kind === "purchase" ? "spend" : "deposit", name: t.name, amount: Math.abs(t.amount),
-        detail: t.kind === "purchase" ? "Card · " + (t.category || "Other") : "Added to card" });
+        detail: t.kind === "purchase" ? "Card · " + (t.category || "Other") : "Added to card", category: t.kind === "purchase" ? t.category : null });
     });
     return list.sort(function (a, b) { return a.date < b.date ? -1 : 1; });
   }
@@ -803,7 +991,7 @@
     var out = {};
     data.log.forEach(function (e) {
       var d = new Date(e.date);
-      if (e.kind === "chore" && d >= start && d < end) out[ymd(d)] = (out[ymd(d)] || 0) + e.amount;
+      if (earns(e) && d >= start && d < end) out[ymd(d)] = (out[ymd(d)] || 0) + e.amount;
     });
     return out;
   }
@@ -812,7 +1000,7 @@
     for (var d = start; d < end; d = addDays(d, 1)) {
       entriesOn(d).forEach(function (e) {
         if (e.kind === "chore") { t.earned += e.amount; t.chores++; }
-        else if (e.kind === "goal") t.goals++;
+        else if (e.kind === "goal") { t.goals++; t.earned += e.amount; }
         else if (e.kind === "spend") t.spent += e.amount;
       });
     }
@@ -822,13 +1010,26 @@
   function best(scope) {
     var sums = {};
     data.log.forEach(function (e) {
-      if (e.kind !== "chore") return;
+      if (!earns(e)) return;
       var k = ymd(periodStart(scope, new Date(e.date)));
       sums[k] = (sums[k] || 0) + e.amount;
     });
     var top = null;
     Object.keys(sums).sort().forEach(function (k) { if (sums[k] > 0 && (!top || sums[k] > top.amount)) top = { start: parseYmd(k), amount: sums[k] }; });
     return top;
+  }
+  /// Spending per budget category from start to end, biggest first. Spending without one is "Other".
+  function spendingByCategory(start, end) {
+    var sums = {}, order = [];
+    for (var d = start; d < end; d = addDays(d, 1)) {
+      entriesOn(d).forEach(function (e) {
+        if (e.kind !== "spend" || !(e.amount > 0)) return;
+        var name = e.category || "Other", k = name.toLowerCase();
+        if (!sums[k]) { sums[k] = { name: name, amount: 0, at: order.length }; order.push(k); }
+        sums[k].amount += e.amount;
+      });
+    }
+    return order.map(function (k) { return sums[k]; }).sort(function (a, b) { return b.amount - a.amount || a.at - b.at; });
   }
   function goalsByDay(start, end) {
     var out = {};
@@ -896,8 +1097,31 @@
         h("div", { class: "stat" }, h("span", { class: "muted small", text: "Spent" }), h("span", { class: "stat-val spend", text: money(t.spent) })),
         h("div", { class: "stat" }, h("span", { class: "muted small", text: "Chores" }), h("span", { class: "stat-val", text: String(t.chores) })),
         h("div", { class: "stat" }, h("span", { class: "muted small", text: "Goals" }), h("span", { class: "stat-val goal-text", text: String(t.goals) }))),
-      content
+      content,
+      spendingSection(start, end)
     ]);
+  }
+
+  /// Where your money went: spending per category, as bars sorted biggest first. Colours follow the
+  /// budget categories (grey for anything not in the split), names and amounts are written out.
+  function spendingSection(start, end) {
+    var rows = spendingByCategory(start, end), total = sum(rows, function (r) { return r.amount; });
+    var top = rows.length ? rows[0].amount : 1;
+    var cats = B.categories().map(function (c) { return c.name.toLowerCase(); });
+    var scopeText = { day: "this day", week: "this week", month: "this month", year: "this year" }[cal.scope];
+    return h("section", { class: "stack-10", "aria-label": "Where your money went" },
+      h("div", { class: "sec-title" }, h("h2", { text: "Where your money went" }), total > 0 ? h("span", { class: "strong", text: money(total) }) : null),
+      rows.length ? h("div", { class: "card spend-bars" }, rows.map(function (r) {
+        var ci = cats.indexOf(r.name.toLowerCase()), share = total > 0 ? Math.round(r.amount / total * 100) : 0;
+        var c = ci >= 0 ? color(ci) : "var(--c6)";
+        return h("div", { class: "sb-row", role: "group", "aria-label": r.name + ": " + money(r.amount) + ", " + share + " percent", title: r.name + ": " + money(r.amount) + " (" + share + "%)" },
+          h("div", { class: "sb-head" },
+            h("span", { class: "sq", style: "background:" + c }),
+            h("span", { class: "grow", text: r.name }),
+            h("b", { text: money(r.amount) }),
+            h("span", { class: "muted sb-pct", text: share + "%" })),
+          h("div", { class: "sb-track", "aria-hidden": "true" }, h("i", { style: "width:" + Math.max(r.amount / top * 100, 2) + "%;background:" + c })));
+      })) : h("p", { class: "muted small-14", text: "Nothing spent " + scopeText + "." }));
   }
 
   function calDay(day) {
@@ -913,7 +1137,7 @@
       return h("div", { class: "log-row " + e.kind },
         h("span", { class: "log-ic" }, icon(ICONS[e.kind], 13)),
         h("span", { class: "spend-txt" }, h("span", { text: e.name }), time ? h("span", { class: "muted small", text: time }) : null),
-        h("span", { class: "log-amt", text: e.kind === "goal" ? "Done" : (e.kind === "chore" || e.kind === "deposit" ? "+" : "−") + money(e.amount) }));
+        h("span", { class: "log-amt", text: e.kind === "goal" ? (e.amount > 0 ? "+" + money(e.amount) : "Done") : (e.kind === "chore" || e.kind === "deposit" ? "+" : "−") + money(e.amount) }));
     });
     if (!rows.length) rows.push(h("div", { class: "list-note", text: day > new Date() ? "This day hasn't happened yet." : "Nothing logged this day." }));
     return h("div", { class: "card list" }, rows);
@@ -923,7 +1147,7 @@
     return h("div", { class: "stack-8" }, DAYS.map(function (name, i) {
       var day = addDays(start, i), list = entriesOn(day);
       var done = list.filter(function (e) { return e.kind === "chore"; });
-      var earnedDay = sum(done, function (e) { return e.amount; });
+      var earnedDay = sum(list.filter(earns), function (e) { return e.amount; });
       var spentDay = sum(list.filter(function (e) { return e.kind === "spend"; }), function (e) { return e.amount; });
       var goalsDay = list.filter(function (e) { return e.kind === "goal"; });
       var today = sameDay(day, new Date());
@@ -1069,38 +1293,74 @@
 
   function cardBalance() { return sum(data.card, function (t) { return t.amount; }); }
 
-  // Savings goal: the card balance on its way to a target.
-  function goalLeft() { return data.goal ? Math.max(data.goal.target - Math.max(cardBalance(), 0), 0) : 0; }
-  function weeksToGoal() {
-    var left = goalLeft(), week = possible();
-    return left > 0 && week > 0 ? Math.ceil(left / week) : null;
-  }
-  function goalSection() {
-    var g = data.goal;
-    if (!g) {
-      return h("button", { type: "button", class: "goal-empty", "data-key": "set-goal", onclick: function () { openCardDialog("goal", null); } },
+  // Savings goals: money put aside on the card for something.
+  function potsSection() {
+    if (!data.pots.length) {
+      return h("button", { type: "button", class: "goal-empty", "data-key": "set-goal", onclick: function () { openCardDialog("pot", null); } },
         h("span", { class: "goal-ic" }, icon(ICON.target, 18)),
         h("span", { class: "spend-txt" }, h("b", { text: "Set a savings goal" }),
-          h("span", { class: "muted small", text: "Pick something to save for and watch your card get there." })),
+          h("span", { class: "muted small", text: "Pick something to save for and put money aside for it on your card." })),
         h("span", { class: "muted", "aria-hidden": "true", text: "›" }));
     }
-    var have = Math.max(cardBalance(), 0);
-    var progress = Math.min(have / g.target, 1);
-    var left = goalLeft(), reached = left <= 0, weeks = weeksToGoal();
-    var caption = reached ? "Goal reached! You have enough on your card."
+    var free = freeMoney();
+    var line = free < 0
+      ? money(setAside()) + " set aside, but your card has " + money(-free) + " less than that. Take some out, or add money."
+      : money(setAside()) + " set aside · " + money(free) + " free to spend";
+    return h("section", { class: "stack-10", "aria-label": "Savings goals" },
+      h("div", { class: "stack-4" }, h("h2", { text: "Savings goals" }), h("p", { class: "small-13 " + (free < 0 ? "neg-text" : "muted"), text: line })),
+      data.pots.map(potCard),
+      h("button", { type: "button", class: "link-btn", "data-key": "add-pot", onclick: function () { openCardDialog("pot", null); } }, icon(ICON.plus, 16), "Add savings goal"));
+  }
+  function potCard(p) {
+    var have = Math.max(saved(p.id), 0), progress = p.target > 0 ? Math.min(have / p.target, 1) : 0;
+    var left = potLeft(p), reached = left <= 0, weeks = weeksToGo(p);
+    var caption = reached ? "Goal reached! Choose Bought it when you buy it."
       : money(left) + " to go" + (weeks ? " · about " + weeks + (weeks === 1 ? " week" : " weeks") + " of doing all your chores." : ".");
-    return h("section", { class: "card goal-card", "aria-label": "Savings goal" },
+    return h("section", { class: "card goal-card", "aria-label": "Saving for " + (p.name || "my goal") },
       h("div", { class: "row-between" },
-        h("div", { class: "spend-txt" }, h("span", { class: "muted small", text: "Saving for" }), h("b", { class: "goal-name", text: g.name || "My goal" })),
-        h("button", { type: "button", class: "icon-btn", "aria-label": "Edit goal", "data-key": "edit-goal", onclick: function () { openCardDialog("goal", null); } }, icon(ICON.pencil, 15))),
+        h("div", { class: "spend-txt" }, h("span", { class: "muted small", text: "Saving for" }), h("b", { class: "goal-name", text: p.name || "My goal" })),
+        h("span", { class: "row-gap tight" },
+          reached ? h("button", { type: "button", class: "btn small-btn", "data-key": "buy-" + p.id, onclick: function () { buyPot(p); } }, "Bought it") : null,
+          h("button", { type: "button", class: "icon-btn", "aria-label": "Edit " + (p.name || "goal"), "data-key": "edit-pot-" + p.id, onclick: function () { openCardDialog("pot", p); } }, icon(ICON.pencil, 15)))),
       h("div", { class: "goal-nums" },
         h("span", { class: "goal-have", text: money(have) }),
-        h("span", { class: "muted", text: "of " + money(g.target) }),
+        h("span", { class: "muted", text: "of " + money(p.target) }),
         h("b", { class: "goal-pct", text: Math.floor(progress * 100) + "%" })),
-      h("div", { class: "goal-track", role: "progressbar", "aria-label": "Progress towards " + (g.name || "goal"),
+      h("div", { class: "goal-track", role: "progressbar", "aria-label": "Progress towards " + (p.name || "goal"),
         "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(Math.floor(progress * 100)) },
         h("i", { class: reached ? "done" : "", style: "width:" + (progress * 100) + "%" })),
-      h("p", { class: "small-14 " + (reached ? "pos" : "muted"), text: caption }));
+      h("p", { class: "small-14 " + (reached ? "pos" : "muted"), text: caption }),
+      h("div", { class: "pot-actions" },
+        h("button", { type: "button", class: "btn solid", "data-key": "put-in-" + p.id, disabled: freeMoney() <= 0, onclick: function () { openCardDialog("putin", p); } }, "Put in"),
+        h("button", { type: "button", class: "btn", "data-key": "take-out-" + p.id, disabled: have <= 0, onclick: function () { openCardDialog("takeout", p); } }, "Take out")));
+  }
+  /// Reached it and bought it: the purchase goes on the card and the goal is done.
+  function buyPot(p) {
+    var price = Math.min(Math.max(saved(p.id), 0), p.target);
+    if (!window.confirm("Bought " + (p.name || "it") + "?\n\nA purchase of " + money(price) + " goes on your card and this savings goal is done.")) return;
+    var cat = B.categories().map(function (c) { return c.name; }).filter(function (n) { return /sav|opsparing/i.test(n); })[0] || "Other";
+    change(function () {
+      if (price > 0) data.card.push({ id: newId(), date: new Date().toISOString(), kind: "purchase", name: p.name || "Savings goal", amount: -price, category: cat });
+      deletePot(p.id);
+    });
+  }
+
+  function regularsSection() {
+    return h("section", { class: "stack-8", "aria-label": "Regular payments" },
+      h("div", { class: "stack-4" }, h("h2", { text: "Regular payments" }),
+        h("p", { class: "muted small-13", text: "Money that comes in or goes out every week or month, like pocket money or a subscription. It's added to your card on its day." })),
+      data.regulars.length ? h("div", { class: "card list" }, data.regulars.map(function (r) {
+        var next = nextPaymentDay(r);
+        var sub = [regularSchedule(r)];
+        if (!r.moneyIn) sub.push(r.category || "Other");
+        if (next) sub.push("next " + next.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" }));
+        return h("div", { class: "log-row card-row regular " + (r.moneyIn ? "deposit" : "purchase") },
+          h("span", { class: "log-ic" }, icon(r.moneyIn ? ICON.plus : ICON.repeat, 13)),
+          h("span", { class: "spend-txt" }, h("span", { text: r.name }), h("span", { class: "muted small", text: sub.join(" · ") })),
+          h("span", { class: "log-amt" + (r.moneyIn ? " in" : ""), text: (r.moneyIn ? "+" : "−") + money(r.amount) }),
+          h("button", { type: "button", class: "icon-btn", "aria-label": "Edit " + r.name, "data-key": "redit-" + r.id, onclick: function () { openRegularDialog(r); } }, icon(ICON.pencil, 15)));
+      })) : null,
+      h("button", { type: "button", class: "link-btn", "data-key": "add-regular", onclick: function () { openRegularDialog(null); } }, icon(ICON.plus, 16), "Add regular payment"));
   }
 
   function renderCard() {
@@ -1152,8 +1412,9 @@
         h("button", { type: "button", class: "btn solid", "data-key": "add-money", onclick: function () { openCardDialog("deposit", null); } }, icon(ICON.plus, 16), "Add money"),
         h("button", { type: "button", class: "btn solid", "data-key": "add-purchase", onclick: function () { openCardDialog("purchase", null); } }, icon(ICONS.purchase, 16), "Add purchase"),
         h("button", { type: "button", class: "btn", "data-key": "set-balance", onclick: function () { openCardDialog("balance", null); } }, icon(ICON.pencil, 16), "Set balance")),
-      goalSection(),
+      potsSection(),
       h("section", { class: "stack-12", "aria-label": "This month" }, summary),
+      regularsSection(),
       h("section", { class: "stack-12", "aria-label": "Statement" }, statement)
     ]);
   }
@@ -1164,20 +1425,26 @@
     return ymd(d) + "T" + String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
   }
   function openCardDialog(mode, t) {
-    cardEditing = { mode: mode, id: t ? t.id : null, old: t ? t.amount : 0, date: t ? t.date : null, dateShown: "" };
-    var purchase = mode === "purchase", deposit = mode === "deposit", entry = purchase || deposit, goal = mode === "goal";
+    var pot = mode === "pot", move = mode === "putin" || mode === "takeout";
+    cardEditing = { mode: mode, id: t ? t.id : null, old: t && !pot && !move ? t.amount : 0, date: t && t.date ? t.date : null, dateShown: "",
+      limit: mode === "putin" ? Math.max(freeMoney(), 0) : mode === "takeout" && t ? Math.max(saved(t.id), 0) : 0 };
+    var purchase = mode === "purchase", deposit = mode === "deposit", entry = purchase || deposit;
     $("cd-title").textContent = purchase ? (t ? "Edit purchase" : "Add purchase") : deposit ? (t ? "Edit money added" : "Add money")
-      : goal ? (data.goal ? "Edit goal" : "Savings goal") : "Set balance";
-    $("cd-purchase").hidden = !(entry || goal);
+      : pot ? (t ? "Edit savings goal" : "Savings goal") : mode === "putin" ? "Put in: " + (t.name || "goal")
+      : mode === "takeout" ? "Take out: " + (t.name || "goal") : "Set balance";
+    $("cd-purchase").hidden = !(entry || pot);
     document.querySelectorAll("#card-dialog .cd-only-purchase").forEach(function (el) { el.hidden = !entry; });
     $("cd-cat-field").hidden = !purchase;
-    $("cd-remove").hidden = !(goal && data.goal);
-    $("cd-name-label").textContent = deposit ? "Where from?" : goal ? "What for?" : "What did you buy?";
-    $("cd-name").placeholder = deposit ? "e.g. Birthday money" : goal ? "e.g. New bike" : "e.g. Cinema";
-    $("cd-amount-label").textContent = entry ? "Amount" : goal ? "Goal" : "On the card now";
-    $("cd-name").required = entry;
-    $("cd-name").value = t ? t.name : goal && data.goal ? data.goal.name : "";
-    $("cd-amount").value = entry ? (t ? B.plain(Math.abs(t.amount)) : "") : goal ? (data.goal ? B.plain(data.goal.target) : "") : B.plain(cardBalance());
+    $("cd-remove").hidden = !(pot && t);
+    $("cd-all").hidden = !move;
+    $("cd-all").textContent = (mode === "putin" ? "All free money (" : "All of it (") + money(cardEditing.limit) + ")";
+    $("cd-all").disabled = cardEditing.limit <= 0;
+    $("cd-name-label").textContent = deposit ? "Where from?" : pot ? "What for?" : "What did you buy?";
+    $("cd-name").placeholder = deposit ? "e.g. Birthday money" : pot ? "e.g. New bike" : "e.g. Cinema";
+    $("cd-amount-label").textContent = entry || move ? "Amount" : pot ? "Goal" : "On the card now";
+    $("cd-name").required = entry || pot;
+    $("cd-name").value = t && (entry || pot) ? t.name : "";
+    $("cd-amount").value = entry ? (t ? B.plain(Math.abs(t.amount)) : "") : pot ? (t ? B.plain(t.target) : "") : move ? "" : B.plain(cardBalance());
     if (entry) {
       var names = B.categories().map(function (c) { return c.name; }).filter(Boolean);
       if (names.indexOf("Other") < 0) names.push("Other");
@@ -1190,34 +1457,63 @@
     }
     updateCardAfter();
     cardDialog.showModal();
-    (entry || goal ? $("cd-name") : $("cd-amount")).focus();
+    (entry || pot ? $("cd-name") : $("cd-amount")).focus();
   }
   function updateCardAfter() {
     if (!cardEditing) return;
-    if (cardEditing.mode === "goal") {
-      $("cd-after").textContent = "Your card balance counts towards the goal.";
+    var mode = cardEditing.mode, amount = B.parse($("cd-amount").value);
+    if (mode === "pot") {
+      $("cd-after").textContent = "Put money in from your card when you can. It stays on the card, set aside for this.";
       $("cd-after").className = "small-14 muted";
       return;
     }
-    var entry = cardEditing.mode !== "balance";
-    var sign = cardEditing.mode === "deposit" ? 1 : -1;
-    var after = entry ? cardBalance() - cardEditing.old + sign * B.parse($("cd-amount").value) : B.parse($("cd-amount").value);
+    if (mode === "putin" || mode === "takeout") {
+      var over = amount > cardEditing.limit + 0.005, putIn = mode === "putin";
+      $("cd-after").textContent = putIn
+        ? (over ? "You only have " + money(cardEditing.limit) + " free on your card." : "Free on your card: " + money(cardEditing.limit) + ". The money stays on the card, set aside.")
+        : (over ? "There's only " + money(cardEditing.limit) + " in this goal." : "In this goal: " + money(cardEditing.limit) + ". Taken out, it's free to spend again.");
+      $("cd-after").className = "small-14 " + (over ? "neg-text" : "muted");
+      return;
+    }
+    var entry = mode !== "balance";
+    var sign = mode === "deposit" ? 1 : -1;
+    var after = entry ? cardBalance() - cardEditing.old + sign * amount : amount;
     $("cd-after").textContent = entry ? "Card after this: " + money(after) : "Shows on the statement as a balance change, so everything still adds up.";
     $("cd-after").className = "small-14 " + (after < 0 && entry ? "neg-text" : "muted");
   }
   $("cd-amount").addEventListener("input", updateCardAfter);
   $("cd-cancel").addEventListener("click", function () { cardDialog.close(); });
   $("cd-remove").addEventListener("click", function () {
-    change(function () { data.goal = null; });
+    var p = data.pots.filter(function (x) { return x.id === cardEditing.id; })[0];
+    if (!p) return;
+    var have = Math.max(saved(p.id), 0);
+    if (!window.confirm("Delete " + (p.name || "this goal") + "?" + (have > 0 ? "\n\nThe " + money(have) + " in it stays on your card, free to spend." : ""))) return;
+    change(function () { deletePot(p.id); });
     cardDialog.close();
+  });
+  $("cd-all").addEventListener("click", function () {
+    $("cd-amount").value = B.plain(cardEditing.limit);
+    updateCardAfter();
   });
   $("card-form").addEventListener("submit", function (e) {
     e.preventDefault();
     var amount = B.parse($("cd-amount").value);
-    if (cardEditing.mode === "goal") {
+    if (cardEditing.mode === "pot") {
+      var potName = $("cd-name").value.trim().slice(0, 40);
+      if (!potName) { $("cd-name").focus(); return; }
       if (amount <= 0) { $("cd-amount").focus(); return; }
-      var goalName = $("cd-name").value.trim().slice(0, 40);
-      change(function () { data.goal = { name: goalName, target: amount }; });
+      change(function () {
+        var p = data.pots.filter(function (x) { return x.id === cardEditing.id; })[0];
+        if (p) { p.name = potName; p.target = amount; }
+        else data.pots.push({ id: newId(), name: potName, target: amount, created: Date.now() });
+      });
+      cardDialog.close();
+      return;
+    }
+    if (cardEditing.mode === "putin" || cardEditing.mode === "takeout") {
+      if (amount <= 0 || amount > cardEditing.limit + 0.005) { $("cd-amount").focus(); return; }
+      var signedMove = cardEditing.mode === "putin" ? amount : -amount;
+      change(function () { data.potMoves.push({ id: newId(), date: new Date().toISOString(), pot: cardEditing.id, amount: signedMove }); });
       cardDialog.close();
       return;
     }
@@ -1248,6 +1544,78 @@
     cardDialog.close();
   });
 
+  // ---------- regular payment dialog ----------
+
+  var regularDialog = $("regular-dialog"), regularEditing = null;
+
+  function regularType() { return regularDialog.querySelector('input[name="rd-type"]:checked').value; }
+  function openRegularDialog(r) {
+    regularEditing = { id: r ? r.id : null };
+    $("rd-title").textContent = r ? "Edit regular payment" : "Regular payment";
+    regularDialog.querySelectorAll('input[name="rd-type"]').forEach(function (x) { x.checked = x.value === (r && r.moneyIn ? "in" : "out"); });
+    $("rd-name").value = r ? r.name : "";
+    $("rd-amount").value = r ? B.plain(r.amount) : "";
+    var names = B.categories().map(function (c) { return c.name; }).filter(Boolean);
+    if (names.indexOf("Other") < 0) names.push("Other");
+    if (r && r.category && names.indexOf(r.category) < 0) names.push(r.category);
+    var sel = $("rd-cat"); sel.textContent = "";
+    names.forEach(function (n) { sel.appendChild(h("option", { value: n, text: n })); });
+    sel.value = r && r.category ? r.category : (names.filter(function (n) { return /need/i.test(n); })[0] || names[0]);
+    $("rd-every").value = r ? r.every : "week";
+    fillRegularDays(r ? r.day : todayIndex());
+    $("rd-delete").hidden = !r;
+    updateRegularDialog();
+    regularDialog.showModal();
+    $("rd-name").focus();
+  }
+  function fillRegularDays(day) {
+    var week = $("rd-every").value === "week", sel = $("rd-day");
+    sel.textContent = "";
+    if (week) DAYS.forEach(function (n, d) { sel.appendChild(h("option", { value: d, text: n })); });
+    else {
+      for (var d = 1; d <= 30; d++) sel.appendChild(h("option", { value: d, text: ordinal(d) }));
+      sel.appendChild(h("option", { value: 31, text: "Last day" }));
+    }
+    sel.value = String(week ? Math.min(day, 6) : Math.max(day, 1));
+  }
+  function regularFromDialog() {
+    return { every: $("rd-every").value, day: Number($("rd-day").value), start: Date.now() };
+  }
+  function updateRegularDialog() {
+    var moneyIn = regularType() === "in";
+    $("rd-cat-field").hidden = moneyIn;
+    $("rd-name-label").textContent = moneyIn ? "What is it?" : "What for?";
+    $("rd-name").placeholder = moneyIn ? "e.g. Pocket money" : "e.g. Music subscription";
+    var today = startOfDay(new Date()), first = paymentDays(regularFromDialog(), today, addDays(today, 62))[0];
+    var when = !first ? "soon" : sameDay(first, today) ? "today" : first.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" });
+    $("rd-note").textContent = "Added to your card on its own, starting " + when + ". Deleting it stops it; what it already paid stays on the statement.";
+  }
+  regularDialog.querySelectorAll('input[name="rd-type"]').forEach(function (x) { x.addEventListener("change", updateRegularDialog); });
+  $("rd-every").addEventListener("change", function () { fillRegularDays(Number($("rd-day").value)); updateRegularDialog(); });
+  $("rd-day").addEventListener("change", updateRegularDialog);
+  $("rd-cancel").addEventListener("click", function () { regularDialog.close(); });
+  $("rd-delete").addEventListener("click", function () {
+    var id = regularEditing.id;
+    change(function () { data.regulars = data.regulars.filter(function (r) { return r.id !== id; }); });
+    regularDialog.close();
+  });
+  $("regular-form").addEventListener("submit", function (e) {
+    e.preventDefault();
+    var name = $("rd-name").value.trim().slice(0, 60), amount = B.parse($("rd-amount").value);
+    if (!name) { $("rd-name").focus(); return; }
+    if (amount <= 0) { $("rd-amount").focus(); return; }
+    var moneyIn = regularType() === "in", sched = regularFromDialog();
+    // From now on: changing a payment never adds it again on days already gone.
+    var fields = { name: name, amount: amount, moneyIn: moneyIn, category: moneyIn ? "" : $("rd-cat").value, every: sched.every, day: sched.day, start: Date.now() };
+    change(function () {
+      var r = data.regulars.filter(function (x) { return x.id === regularEditing.id; })[0];
+      if (r) Object.keys(fields).forEach(function (k) { r[k] = fields[k]; });
+      else { fields.id = newId(); data.regulars.push(fields); }
+    });
+    if (runRegulars()) render();
+    regularDialog.close();
+  });
+
   // ---------- editor dialog ----------
 
   var editor = $("editor"), editing = null;
@@ -1266,6 +1634,12 @@
     daySel.textContent = "";
     DAYS.forEach(function (n, d) { daySel.appendChild(h("option", { value: d, text: n })); });
     daySel.value = item ? item.day : day;
+    // Chores can be on several days; spending is on one.
+    $("ed-day-field").hidden = isChore;
+    $("ed-days-field").hidden = !isChore;
+    editing.days = isChore ? (item ? daysOf(item) : [day]) : [];
+    editing.day = item ? item.day : day;
+    renderDayToggles();
     $("ed-cat-field").hidden = isChore;
     if (!isChore) {
       var names = B.categories().map(function (c) { return c.name; }).filter(Boolean);
@@ -1276,8 +1650,8 @@
       var want = names.filter(function (n) { return /want/i.test(n); })[0] || names[0] || "";
       cat.value = item ? item.category : want;
     }
-    $("ed-done-field").hidden = !(isChore && item);
     $("ed-done").checked = !!(item && item.done);
+    updateDoneField();
     editor.showModal();
     $("ed-name").focus();
   }
@@ -1288,21 +1662,10 @@
     if (!name) { $("ed-name").focus(); return; }
     var amount = B.parse($("ed-amount").value);
     var day = Number($("ed-day").value);
+    if (editing.kind === "chore" && !editing.days.length) { $("ed-days").querySelector("button").focus(); return; }
     change(function () {
       if (editing.kind === "chore") {
-        var c = data.chores.filter(function (x) { return x.id === editing.id; })[0];
-        if (c) {
-          var was = c.done, oldPay = c.pay;
-          c.name = name; c.pay = amount; c.day = day; c.done = $("ed-done").checked;
-          logDone(c, was);
-          // Changing what a ticked, unpaid chore pays changes what it earned this week.
-          if (c.done && was && !c.paid && oldPay !== amount) {
-            for (var i = data.log.length - 1; i >= 0; i--) {
-              if (data.log[i].choreId === c.id && new Date(data.log[i].date) >= parseYmd(data.weekStart)) { data.log[i].amount = amount; break; }
-            }
-          }
-        }
-        else data.chores.push({ id: newId(), day: day, name: name, pay: amount, done: false, paid: false });
+        saveChore(editing.id, name, amount, $("ed-done").checked, editing.days.slice().sort());
       } else {
         var sp = data.spends.filter(function (x) { return x.id === editing.id; })[0];
         var category = $("ed-cat").value;
@@ -1313,6 +1676,34 @@
     editor.close();
   });
   $("ed-cancel").addEventListener("click", function () { editor.close(); });
+
+  function renderDayToggles() {
+    replace($("ed-days"), DAYS.map(function (n, d) {
+      var on = editing.days.indexOf(d) >= 0;
+      return h("button", { type: "button", class: "day-toggle" + (on ? " on" : ""), "aria-pressed": String(on), "aria-label": n,
+        onclick: function () {
+          editing.days = on ? editing.days.filter(function (x) { return x !== d; }) : editing.days.concat([d]);
+          renderDayToggles();
+          updateDoneField();
+          var again = $("ed-days").children[d]; if (again) again.focus();
+        } }, n.slice(0, 2));
+    }));
+    var n = editing.days.length;
+    $("ed-all-days").textContent = n === 7 ? "Clear" : "Every day";
+    $("ed-days-note").textContent = !n ? "Pick at least one day." : n > 1 ? "One chore for each day, ticked off on its own. It pays each day you do it." : "";
+    $("ed-days-note").className = "small-14 " + (n ? "muted" : "neg-text");
+  }
+  /// "Done this week" is about the day being edited, so it shows only while that day is chosen.
+  function updateDoneField() {
+    var show = editing.kind === "chore" && !!editing.id && editing.days.indexOf(editing.day) >= 0;
+    $("ed-done-field").hidden = !show;
+    $("ed-done-label").textContent = editing.days.length > 1 ? "Done this week (" + DAYS[editing.day] + ")" : "Done this week";
+  }
+  $("ed-all-days").addEventListener("click", function () {
+    editing.days = editing.days.length === 7 ? [] : [0, 1, 2, 3, 4, 5, 6];
+    renderDayToggles();
+    updateDoneField();
+  });
 
   // ---------- settings ----------
 
@@ -1438,7 +1829,7 @@
   $("reset-card").addEventListener("click", function () {
     if (!window.confirm("Reset card?\n\nThe card goes back to 0 and its statement is cleared.")) return;
     SyncMeta.get().resets.card = Date.now();
-    change(function () { data.card = []; });
+    change(function () { data.card = []; data.potMoves = []; });
     settings.close();
   });
 
@@ -1497,18 +1888,32 @@
       week: { m: m("week"), weekStart: data.weekStart },
       adjust: { m: m("adjust"), amount: data.carriedBalance },
       goal: { m: m("goal"), name: data.goal ? data.goal.name : "", target: data.goal ? data.goal.target : 0 },
-      chores: data.chores.map(function (c) { return { id: c.id, m: m("chores/" + c.id), day: c.day, name: c.name, pay: c.pay, done: c.done, paid: c.paid }; }),
+      chores: data.chores.map(function (c) {
+        var r = { id: c.id, m: m("chores/" + c.id), day: c.day, name: c.name, pay: c.pay, done: c.done, paid: c.paid };
+        if (c.group) r.group = c.group;
+        return r;
+      }),
       spends: data.spends.map(function (x) { return { id: x.id, m: m("spends/" + x.id), day: x.day, name: x.name, amount: x.amount, category: x.category }; }),
       log: data.log.map(function (e) {
         var r = { id: e.id, m: m("log/" + e.id), date: ms(e.date), kind: e.kind, name: e.name, amount: e.amount };
         if (e.choreId) r.choreId = e.choreId;
         if (e.goalId) r.goalId = e.goalId;
+        if (e.category) r.category = e.category;
         return r;
       }),
       payouts: data.payouts.map(function (p) { return { id: p.id, m: m("payouts/" + p.id), date: ms(p.date), amount: p.amount }; }),
       card: data.card.map(function (t) { return { id: t.id, m: m("card/" + t.id), date: ms(t.date), kind: t.kind, name: t.name, amount: t.amount, category: t.category || "" }; }),
       history: data.history.map(function (r) { return { id: r.start, m: m("history/" + r.start), start: r.start, earned: r.earned || 0, spent: r.spent || 0, done: r.done || 0, total: r.total || 0, saved: r.saved || 0 }; }),
-      goals: data.goals.map(function (g) { return { id: g.id, m: m("goals/" + g.id), text: g.text, period: g.period, repeats: !!g.repeats, done: g.done || null, created: g.created }; }),
+      goals: data.goals.map(function (g) {
+        var r = { id: g.id, m: m("goals/" + g.id), text: g.text, period: g.period, repeats: !!g.repeats, done: g.done || null, created: g.created };
+        if (g.reward > 0) r.reward = g.reward;
+        return r;
+      }),
+      pots: data.pots.map(function (p) { return { id: p.id, m: m("pots/" + p.id), name: p.name, target: p.target, created: p.created }; }),
+      potMoves: data.potMoves.map(function (x) { return { id: x.id, m: m("potMoves/" + x.id), date: ms(x.date), pot: x.pot, amount: x.amount }; }),
+      regulars: data.regulars.map(function (r) {
+        return { id: r.id, m: m("regulars/" + r.id), name: r.name, amount: r.amount, moneyIn: !!r.moneyIn, category: r.category || "", every: r.every, day: r.day, start: r.start };
+      }),
       tombs: meta.tombs
     };
   }
@@ -1520,12 +1925,18 @@
     function byDate(a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; }
     var stamps = {};
     SyncMeta.applying(function () {
-      data.chores = d.chores.map(function (c) { stamps["chores/" + c.id] = c.m; return { id: c.id, day: c.day, name: c.name, pay: c.pay, done: !!c.done, paid: !!c.paid }; });
+      data.chores = d.chores.map(function (c) {
+        stamps["chores/" + c.id] = c.m;
+        var r = { id: c.id, day: c.day, name: c.name, pay: c.pay, done: !!c.done, paid: !!c.paid };
+        if (c.group) r.group = c.group;
+        return r;
+      });
       data.spends = d.spends.map(function (x) { stamps["spends/" + x.id] = x.m; return { id: x.id, day: x.day, name: x.name, amount: x.amount, category: x.category || "" }; });
       data.log = d.log.filter(function (e) { return e.kind === "chore" || e.kind === "spend" || e.kind === "goal"; }).map(function (e) {
         stamps["log/" + e.id] = e.m;
         var r = { id: e.id, date: iso(e.date), kind: e.kind, name: e.name, amount: e.amount, choreId: e.choreId || null };
         if (e.goalId) r.goalId = e.goalId;
+        if (e.category) r.category = e.category;
         return r;
       }).sort(byDate);
       data.payouts = d.payouts.map(function (p) { stamps["payouts/" + p.id] = p.m; return { id: p.id, date: iso(p.date), amount: p.amount }; }).sort(byDate);
@@ -1541,13 +1952,26 @@
       if (Array.isArray(d.goals)) {
         data.goals = d.goals.filter(function (g) { return PERIODS.indexOf(g.period) >= 0; }).map(function (g) {
           stamps["goals/" + g.id] = g.m;
-          return { id: g.id, text: g.text, period: g.period, repeats: !!g.repeats, done: g.done || null, created: g.created };
+          return { id: g.id, text: g.text, period: g.period, repeats: !!g.repeats, done: g.done || null, created: g.created, reward: Math.max(Number(g.reward) || 0, 0) };
         });
-      } else {
-        // A laptop app from before goals: keep ours as they were.
-        var old = SyncMeta.get();
-        Object.keys(old.stamps).forEach(function (k) { if (k.indexOf("goals/") === 0) stamps[k] = old.stamps[k]; });
-        Object.keys(old.tombs).forEach(function (k) { if (k.indexOf("goals/") === 0) tombs[k] = Math.max(tombs[k] || 0, old.tombs[k]); });
+      } else keepOurs("goals");
+      if (Array.isArray(d.pots)) {
+        data.pots = d.pots.map(function (p) { stamps["pots/" + p.id] = p.m; return { id: p.id, name: p.name, target: p.target, created: p.created }; });
+      } else keepOurs("pots");
+      if (Array.isArray(d.potMoves)) {
+        data.potMoves = d.potMoves.map(function (x) { stamps["potMoves/" + x.id] = x.m; return { id: x.id, date: iso(x.date), pot: x.pot, amount: x.amount }; }).sort(byDate);
+      } else keepOurs("potMoves");
+      if (Array.isArray(d.regulars)) {
+        data.regulars = d.regulars.filter(function (r) { return r.every === "week" || r.every === "month"; }).map(function (r) {
+          stamps["regulars/" + r.id] = r.m;
+          return { id: r.id, name: r.name, amount: r.amount, moneyIn: !!r.moneyIn, category: r.category || "", every: r.every, day: r.day, start: r.start };
+        });
+      } else keepOurs("regulars");
+      // A laptop app from before this list: keep ours as it was.
+      function keepOurs(kind) {
+        var old = SyncMeta.get(), pre = kind + "/";
+        Object.keys(old.stamps).forEach(function (k) { if (k.indexOf(pre) === 0) stamps[k] = old.stamps[k]; });
+        Object.keys(old.tombs).forEach(function (k) { if (k.indexOf(pre) === 0) tombs[k] = Math.max(tombs[k] || 0, old.tombs[k]); });
       }
       SyncMeta.set({ stamps: stamps, tombs: tombs, resets: d.resets });
       save();
