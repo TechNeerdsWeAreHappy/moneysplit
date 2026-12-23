@@ -147,8 +147,12 @@
           });
         }
         if (Array.isArray(saved.log)) {
-          d.log = saved.log.filter(function (e) { return e && typeof e.date === "string" && /^(chore|spend)$/.test(e.kind); })
-            .map(function (e) { return { id: String(e.id || newId()), date: e.date, kind: e.kind, name: String(e.name || ""), amount: num(e.amount), choreId: e.choreId || null }; });
+          d.log = saved.log.filter(function (e) { return e && typeof e.date === "string" && /^(chore|spend|goal)$/.test(e.kind); })
+            .map(function (e) {
+              var r = { id: String(e.id || newId()), date: e.date, kind: e.kind, name: String(e.name || ""), amount: num(e.amount), choreId: e.choreId || null };
+              if (e.goalId) r.goalId = e.goalId;
+              return r;
+            });
         } else {
           // Data from before the calendar: log what is ticked now on its planned day (never in the future).
           d.log = d.chores.filter(function (c) { return c.done; }).map(function (c) {
@@ -351,8 +355,25 @@
   function goalsDoneEarlier() {
     return data.goals.filter(doneEarlier).sort(function (a, b) { return a.done < b.done ? 1 : a.done > b.done ? -1 : b.created - a.created; });
   }
+  /// Same id on every device that ticks this goal in this period. Must match TrackerStore.goalLogID.
+  function goalLogId(goalId, key) { return derivedId("goal|" + goalId + "|" + key); }
+  /// Crosses a goal off (it shows on the calendar that day), or takes the tick back, also for a goal in "Done earlier".
   function toggleGoal(id) {
-    change(function () { data.goals.forEach(function (g) { if (g.id === id) g.done = goalDone(g) ? null : periodKey(g.period); }); });
+    change(function () {
+      var g = data.goals.filter(function (x) { return x.id === id; })[0];
+      if (!g) return;
+      if (g.done && (goalDone(g) || doneEarlier(g))) {
+        var logId = goalLogId(g.id, g.done), at = -1;
+        for (var i = data.log.length - 1; i >= 0; i--) { if (data.log[i].id === logId) { at = i; break; } }
+        if (at < 0) for (var j = data.log.length - 1; j >= 0; j--) { if (data.log[j].goalId === g.id) { at = j; break; } }
+        if (at >= 0) data.log.splice(at, 1);
+        g.done = null;
+      } else {
+        var key = periodKey(g.period);
+        g.done = key;
+        data.log.push({ id: goalLogId(g.id, key), date: new Date().toISOString(), kind: "goal", name: g.text, amount: 0, choreId: null, goalId: g.id });
+      }
+    });
   }
   function removeGoal(id) { change(function () { data.goals = data.goals.filter(function (g) { return g.id !== id; }); }); }
   /// "Mon 21 Dec", "Week 51", "November 2026", "2025": when a goal was done.
@@ -415,9 +436,9 @@
         h("p", { class: "sub", text: "Add the chores you get paid for, like taking out the trash on Monday, and anything you plan to spend. Your stats show up here." }),
         h("a", { class: "btn", href: "#week", text: "Open week plan" })));
       if (balance() > 0 || data.payouts.length) kids.push(balanceCard());
-      kids.push(homeGoals());
+      kids.push(homeSplitWarning(), homeGoals());
     } else {
-      kids.push(balanceCard(), ringSection(), checklist(), homeGoals(), statTiles(), perDayChart(), tasksDone(), comparison(), savingsChart());
+      kids.push(balanceCard(), homeSplitWarning(), ringSection(), checklist(), homeGoals(), statTiles(), perDayChart(), tasksDone(), comparison(), savingsChart());
     }
     kids.push(h("a", { class: "btn solid block", href: "#split", text: "Open calculator" }));
     replace(root, kids);
@@ -487,6 +508,11 @@
             render();
           } }, icon(ui.showAll ? ICON.up : ICON.down, 16), ui.showAll ? "Show only today" : "Show the rest of the week (" + others.length + ")") : h("span"),
         h("a", { class: "link-btn", href: "#week", text: "Edit plan" })));
+  }
+
+  function homeSplitWarning() {
+    var over = splitCheck().over;
+    return over.length ? overWarning(over, true) : null;
   }
 
   function homeGoals() {
@@ -782,10 +808,11 @@
     return out;
   }
   function periodTotals(start, end) {
-    var t = { earned: 0, spent: 0, chores: 0 };
+    var t = { earned: 0, spent: 0, chores: 0, goals: 0 };
     for (var d = start; d < end; d = addDays(d, 1)) {
       entriesOn(d).forEach(function (e) {
         if (e.kind === "chore") { t.earned += e.amount; t.chores++; }
+        else if (e.kind === "goal") t.goals++;
         else if (e.kind === "spend") t.spent += e.amount;
       });
     }
@@ -802,6 +829,14 @@
     var top = null;
     Object.keys(sums).sort().forEach(function (k) { if (sums[k] > 0 && (!top || sums[k] > top.amount)) top = { start: parseYmd(k), amount: sums[k] }; });
     return top;
+  }
+  function goalsByDay(start, end) {
+    var out = {};
+    data.log.forEach(function (e) {
+      var d = new Date(e.date);
+      if (e.kind === "goal" && d >= start && d < end) out[ymd(d)] = (out[ymd(d)] || 0) + 1;
+    });
+    return out;
   }
   function heat(intensity) {
     if (intensity <= 0) return "var(--surface)";
@@ -856,24 +891,29 @@
           onclick: function () { cal.anchor = new Date(); render(); }, text: "Today" }),
         h("button", { type: "button", class: "icon-btn", "aria-label": "Next " + cal.scope, "data-key": "cal-next",
           onclick: function () { cal.anchor = stepDate(cal.scope, start, 1); render(); } }, icon("M9 6l6 6-6 6", 18))),
-      h("div", { class: "stats" },
+      h("div", { class: "stats four" },
         h("div", { class: "stat" }, h("span", { class: "muted small", text: "Earned" }), h("span", { class: "stat-val pos", text: money(t.earned) })),
         h("div", { class: "stat" }, h("span", { class: "muted small", text: "Spent" }), h("span", { class: "stat-val spend", text: money(t.spent) })),
-        h("div", { class: "stat" }, h("span", { class: "muted small", text: "Chores" }), h("span", { class: "stat-val", text: String(t.chores) }))),
+        h("div", { class: "stat" }, h("span", { class: "muted small", text: "Chores" }), h("span", { class: "stat-val", text: String(t.chores) })),
+        h("div", { class: "stat" }, h("span", { class: "muted small", text: "Goals" }), h("span", { class: "stat-val goal-text", text: String(t.goals) }))),
       content
     ]);
   }
 
   function calDay(day) {
     var list = entriesOn(day);
-    var ICONS = { chore: ICON.check, spend: "M3 4h2l2.4 11h10.2L20 8H6.2M9 20a1 1 0 1 0 0-2 1 1 0 0 0 0 2zM17 20a1 1 0 1 0 0-2 1 1 0 0 0 0 2z", payout: "M7 17L17 7M9 7h8v8", deposit: ICON.plus };
+    var ICONS = { chore: ICON.check, spend: "M3 4h2l2.4 11h10.2L20 8H6.2M9 20a1 1 0 1 0 0-2 1 1 0 0 0 0 2zM17 20a1 1 0 1 0 0-2 1 1 0 0 0 0 2z", payout: "M7 17L17 7M9 7h8v8", deposit: ICON.plus, goal: ICON.target };
     var rows = list.map(function (e) {
       var clock = new Date(e.date).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
       var time = e.detail ? e.detail + " · " + clock : e.kind === "spend" ? null : clock;
+      if (e.kind === "goal") {
+        var goal = data.goals.filter(function (g) { return g.id === e.goalId; })[0];
+        time = "Goal" + (goal ? " · " + PERIOD_TITLE[goal.period] : "") + " · " + clock;
+      }
       return h("div", { class: "log-row " + e.kind },
         h("span", { class: "log-ic" }, icon(ICONS[e.kind], 13)),
         h("span", { class: "spend-txt" }, h("span", { text: e.name }), time ? h("span", { class: "muted small", text: time }) : null),
-        h("span", { class: "log-amt", text: (e.kind === "chore" || e.kind === "deposit" ? "+" : "−") + money(e.amount) }));
+        h("span", { class: "log-amt", text: e.kind === "goal" ? "Done" : (e.kind === "chore" || e.kind === "deposit" ? "+" : "−") + money(e.amount) }));
     });
     if (!rows.length) rows.push(h("div", { class: "list-note", text: day > new Date() ? "This day hasn't happened yet." : "Nothing logged this day." }));
     return h("div", { class: "card list" }, rows);
@@ -885,38 +925,42 @@
       var done = list.filter(function (e) { return e.kind === "chore"; });
       var earnedDay = sum(done, function (e) { return e.amount; });
       var spentDay = sum(list.filter(function (e) { return e.kind === "spend"; }), function (e) { return e.amount; });
+      var goalsDay = list.filter(function (e) { return e.kind === "goal"; });
       var today = sameDay(day, new Date());
       return h("button", { type: "button", class: "week-day" + (today ? " today" : ""), "data-key": "wd-" + i,
         "aria-label": day.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" }) + ", " +
-          (done.length ? done.length + " chores, " + money(earnedDay) + " earned" : "no chores"),
+          (done.length ? done.length + " chores, " + money(earnedDay) + " earned" : "no chores") + (goalsDay.length ? ", goals done" : ""),
         onclick: function () { openPeriod("day", day); } },
         h("span", { class: "wd-date" }, h("span", { class: "small", text: name.slice(0, 2) }), h("b", { text: String(day.getDate()) })),
         h("span", { class: "wd-body" },
           h("span", { class: done.length ? "" : "muted", text: done.length ? done.map(function (e) { return e.name; }).join(", ") : (day > new Date() ? "–" : "No chores") }),
+          goalsDay.length ? h("span", { class: "small goal-text wd-goals" }, icon(ICON.target, 12), goalsDay.map(function (e) { return e.name; }).join(", ")) : null,
           spentDay ? h("span", { class: "small spend-text", text: "Spent " + money(spentDay) }) : null),
         earnedDay ? h("span", { class: "pay-text", text: "+" + money(earnedDay) }) : null);
     }));
   }
 
   function calMonth(start, end) {
-    var earnedMap = earnedByDay(start, end);
+    var earnedMap = earnedByDay(start, end), goalMap = goalsByDay(start, end);
     var top = Math.max.apply(null, Object.keys(earnedMap).map(function (k) { return earnedMap[k]; }).concat([1]));
     var lead = (start.getDay() + 6) % 7, cells = [];
     DAYS.forEach(function (n) { cells.push(h("span", { class: "cal-head", text: n.slice(0, 2) })); });
     for (var i = 0; i < lead; i++) cells.push(h("span"));
     for (var d = start; d < end; d = addDays(d, 1)) {
       (function (day) {
-        var amt = earnedMap[ymd(day)] || 0, intensity = amt / top;
+        var amt = earnedMap[ymd(day)] || 0, intensity = amt / top, goalsDone = goalMap[ymd(day)] || 0;
         cells.push(h("button", { type: "button", class: "cal-day" + (sameDay(day, new Date()) ? " today" : "") + (intensity > 0.55 ? " strong" : "") + (day > new Date() ? " future" : ""),
           style: "background:" + heat(intensity), "data-key": "cd-" + ymd(day),
-          "aria-label": day.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" }) + ", " + (amt ? money(amt) + " earned" : "nothing earned"),
+          "aria-label": day.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" }) + ", " + (amt ? money(amt) + " earned" : "nothing earned") +
+            (goalsDone ? ", " + goalsDone + (goalsDone === 1 ? " goal" : " goals") + " done" : ""),
           onclick: function () { openPeriod("day", day); } },
-          h("b", { text: String(day.getDate()) }), h("span", { text: amt ? B.fmt(amt) : "\u00a0" })));
+          h("b", { text: String(day.getDate()) }), h("span", { text: amt ? B.fmt(amt) : "\u00a0" }),
+          goalsDone ? h("i", { class: "goal-dot" }) : null));
       })(d);
     }
     return h("div", { class: "stack-8" },
       h("div", { class: "cal-grid" }, cells),
-      h("div", { class: "cal-key", "aria-hidden": "true" }, "Less",
+      h("div", { class: "cal-key", "aria-hidden": "true" }, h("i", { class: "goal-dot key" }), h("span", { class: "key-gap", text: "Goal done" }), "Less",
         [0, 0.25, 0.5, 0.75, 1].map(function (v) { return h("i", { style: "background:" + heat(v) }); }), "More earned"));
   }
 
@@ -946,6 +990,82 @@
   }
 
   // ---------- Card: a pretend bank card ----------
+
+  /// This month's card spending next to what the budget split sets aside for each category,
+  /// out of the money that came onto the card this month. Mirrors SplitCheck.swift.
+  function splitCheck() {
+    var now = new Date(), mStart = new Date(now.getFullYear(), now.getMonth(), 1), mEnd = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+    var thisMonth = data.card.filter(function (t) { var d = new Date(t.date); return d >= mStart && d < mEnd; });
+    var moneyIn = sum(thisMonth, function (t) { return t.kind === "payout" || t.kind === "deposit" ? t.amount : 0; });
+    var purchases = thisMonth.filter(function (t) { return t.kind === "purchase"; });
+    var spent = sum(purchases, function (t) { return -t.amount; });
+    var byCat = {};
+    purchases.forEach(function (t) { var k = (t.category || "Other").toLowerCase(); byCat[k] = (byCat[k] || 0) - t.amount; });
+    var rows = [];
+    B.categories().forEach(function (c, i) {
+      if (!c.name) return;
+      var k = c.name.toLowerCase(), sp = byCat[k] || 0;
+      delete byCat[k];
+      rows.push({ name: c.name, color: i, budget: moneyIn > 0 ? moneyIn * c.pct / 100 : null, spent: sp, savings: /sav|opsparing/i.test(c.name) });
+    });
+    purchases.forEach(function (t) {
+      var name = t.category || "Other", k = name.toLowerCase();
+      if (k in byCat) { rows.push({ name: name, color: 5, budget: null, spent: byCat[k], savings: false }); delete byCat[k]; }
+    });
+    rows.forEach(function (r) { r.over = r.budget !== null && r.spent > r.budget + 0.005; });
+    var target = sum(rows.filter(function (r) { return r.savings && r.budget !== null; }), function (r) { return r.budget; });
+    return {
+      moneyIn: moneyIn, spent: spent, rows: rows, savingsTarget: target, kept: moneyIn - spent,
+      hasSavings: moneyIn > 0 && rows.some(function (r) { return r.savings && r.budget !== null; }),
+      over: rows.filter(function (r) { return r.over && !r.savings; })
+    };
+  }
+
+  /// "Whatever you want is 40 kr over your split this month."
+  function overWarning(over, link) {
+    var text = over.map(function (r) { return r.name + " is " + money(r.spent - r.budget) + " over"; }).join(", ") + " your split this month.";
+    var kids = [h("span", { class: "warn-ic", "aria-hidden": "true" }, icon("M12 9v4M12 17h.01M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z", 18)),
+      h("span", { class: "grow", text: text }), link ? h("span", { class: "muted", "aria-hidden": "true", text: "›" }) : null];
+    return link ? h("a", { class: "over-warn", href: "#card", "data-key": "over-warn" }, kids) : h("div", { class: "over-warn", role: "status" }, kids);
+  }
+
+  function splitSection(c) {
+    var rows = c.rows.map(function (r) {
+      var savingsRow = r.savings && c.hasSavings, tone = "normal", amounts, progress = 0, status;
+      if (savingsRow) {
+        var short = c.savingsTarget - c.kept;
+        tone = short <= 0.005 ? "good" : "warn";
+        amounts = "keep " + money(r.budget);
+        progress = c.savingsTarget > 0 ? Math.min(Math.max(c.kept, 0) / c.savingsTarget, 1) : 1;
+        status = short <= 0.005 ? "On track: " + money(Math.max(c.kept, 0)) + " not spent this month" : money(short) + " short: you've spent more than your split leaves";
+      } else if (r.budget === null) {
+        amounts = money(r.spent);
+        status = c.moneyIn > 0 ? "Not in your split" : "Spent this month";
+      } else {
+        amounts = B.fmt(r.spent) + " of " + money(r.budget);
+        progress = r.budget > 0 ? Math.min(r.spent / r.budget, 1) : (r.spent > 0 ? 1 : 0);
+        if (r.over) { tone = "bad"; status = money(r.spent - r.budget) + " over"; }
+        else if (r.budget > 0 && r.spent >= r.budget * 0.8) { tone = "warn"; status = "Almost used: " + money(r.budget - r.spent) + " left"; }
+        else status = money(r.budget - r.spent) + " left";
+      }
+      var showBar = r.budget !== null || savingsRow;
+      return h("div", { class: "split-row " + tone },
+        h("div", { class: "row-between" },
+          h("span", { class: "split-name" }, h("span", { class: "sq", style: "background:" + color(r.color) }), h("span", { text: r.name })),
+          h("b", { class: "split-amt", text: amounts })),
+        showBar ? h("div", { class: "split-track", "aria-hidden": "true" },
+          h("i", { style: "width:" + (progress * 100) + "%;" + (tone === "normal" ? "background:" + color(r.color) : "") })) : null,
+        h("span", { class: "split-status small", text: status }));
+    });
+    return [
+      h("div", { class: "stack-4 split-head" },
+        h("h2", { text: "Spending vs your split" }),
+        h("p", { class: "muted small-13", text: c.moneyIn > 0 ? "Your split of the " + money(c.moneyIn) + " that came onto your card this month."
+          : "No money has come onto your card this month yet. When it does, you'll see how much of it your split gives each category." })),
+      c.over.length ? overWarning(c.over, false) : null,
+      rows.length ? h("div", { class: "card list" }, rows) : null
+    ];
+  }
 
   function cardBalance() { return sum(data.card, function (t) { return t.amount; }); }
 
@@ -988,14 +1108,7 @@
     var now = new Date(), mStart = new Date(now.getFullYear(), now.getMonth(), 1), mEnd = new Date(now.getFullYear(), now.getMonth() + 1, 1);
     var thisMonth = data.card.filter(function (t) { var d = new Date(t.date); return d >= mStart && d < mEnd; });
     var moneyIn = sum(thisMonth, function (t) { return t.kind === "payout" || t.kind === "deposit" ? t.amount : 0; });
-    var purchases = thisMonth.filter(function (t) { return t.kind === "purchase"; });
-    var moneyOut = sum(purchases, function (t) { return -t.amount; });
-    var byCat = {};
-    purchases.forEach(function (t) { var k = t.category || "Other"; byCat[k] = (byCat[k] || 0) - t.amount; });
-    var cats = Object.keys(byCat).sort(function (a, b) { return byCat[b] - byCat[a]; });
-    var budgetCats = B.categories().map(function (c) { return c.name.toLowerCase(); });
-    var catColor = function (name) { var i = budgetCats.indexOf(name.toLowerCase()); return i >= 0 ? color(i) : "var(--c6)"; };
-
+    var check = splitCheck(), moneyOut = check.spent;
     var face = h("div", { class: "card-face" + (bal < 0 ? " neg" : ""), role: "img", "aria-label": "Card balance " + money(bal) },
       h("div", { class: "row-between" }, h("b", { class: "cf-name", text: "Budget Split" }), h("span", { class: "cf-tag", text: "PRETEND CARD" })),
       h("div", { class: "row-between cf-mid" }, h("span", { class: "cf-chip" }), h("span", { class: "cf-mark" }, h("i"), h("i"))),
@@ -1006,15 +1119,7 @@
       h("div", { class: "stats two" },
         h("div", { class: "stat" }, h("span", { class: "muted small", text: "Money in" }), h("span", { class: "stat-val pos", text: money(moneyIn) })),
         h("div", { class: "stat" }, h("span", { class: "muted small", text: "Spent" }), h("span", { class: "stat-val spend", text: money(moneyOut) })))];
-    if (cats.length) {
-      summary.push(h("div", { class: "cat-bar", "aria-hidden": "true" }, cats.map(function (c) {
-        return h("i", { style: "background:" + catColor(c) + ";flex-grow:" + byCat[c] });
-      })));
-      summary.push(h("ul", { class: "cat-list" }, cats.map(function (c) {
-        return h("li", null, h("span", { class: "sq", style: "background:" + catColor(c) }), h("span", { class: "nm", text: c }),
-          h("span", { class: "muted", text: Math.round(byCat[c] / moneyOut * 100) + "%" }), h("b", { text: money(byCat[c]) }));
-      })));
-    }
+    summary = summary.concat(splitSection(check));
 
     var days = {};
     data.card.forEach(function (t) { var k = ymd(new Date(t.date)); (days[k] = days[k] || []).push(t); });
@@ -1394,7 +1499,12 @@
       goal: { m: m("goal"), name: data.goal ? data.goal.name : "", target: data.goal ? data.goal.target : 0 },
       chores: data.chores.map(function (c) { return { id: c.id, m: m("chores/" + c.id), day: c.day, name: c.name, pay: c.pay, done: c.done, paid: c.paid }; }),
       spends: data.spends.map(function (x) { return { id: x.id, m: m("spends/" + x.id), day: x.day, name: x.name, amount: x.amount, category: x.category }; }),
-      log: data.log.map(function (e) { var r = { id: e.id, m: m("log/" + e.id), date: ms(e.date), kind: e.kind, name: e.name, amount: e.amount }; if (e.choreId) r.choreId = e.choreId; return r; }),
+      log: data.log.map(function (e) {
+        var r = { id: e.id, m: m("log/" + e.id), date: ms(e.date), kind: e.kind, name: e.name, amount: e.amount };
+        if (e.choreId) r.choreId = e.choreId;
+        if (e.goalId) r.goalId = e.goalId;
+        return r;
+      }),
       payouts: data.payouts.map(function (p) { return { id: p.id, m: m("payouts/" + p.id), date: ms(p.date), amount: p.amount }; }),
       card: data.card.map(function (t) { return { id: t.id, m: m("card/" + t.id), date: ms(t.date), kind: t.kind, name: t.name, amount: t.amount, category: t.category || "" }; }),
       history: data.history.map(function (r) { return { id: r.start, m: m("history/" + r.start), start: r.start, earned: r.earned || 0, spent: r.spent || 0, done: r.done || 0, total: r.total || 0, saved: r.saved || 0 }; }),
@@ -1412,8 +1522,11 @@
     SyncMeta.applying(function () {
       data.chores = d.chores.map(function (c) { stamps["chores/" + c.id] = c.m; return { id: c.id, day: c.day, name: c.name, pay: c.pay, done: !!c.done, paid: !!c.paid }; });
       data.spends = d.spends.map(function (x) { stamps["spends/" + x.id] = x.m; return { id: x.id, day: x.day, name: x.name, amount: x.amount, category: x.category || "" }; });
-      data.log = d.log.filter(function (e) { return e.kind === "chore" || e.kind === "spend"; }).map(function (e) {
-        stamps["log/" + e.id] = e.m; return { id: e.id, date: iso(e.date), kind: e.kind, name: e.name, amount: e.amount, choreId: e.choreId || null };
+      data.log = d.log.filter(function (e) { return e.kind === "chore" || e.kind === "spend" || e.kind === "goal"; }).map(function (e) {
+        stamps["log/" + e.id] = e.m;
+        var r = { id: e.id, date: iso(e.date), kind: e.kind, name: e.name, amount: e.amount, choreId: e.choreId || null };
+        if (e.goalId) r.goalId = e.goalId;
+        return r;
       }).sort(byDate);
       data.payouts = d.payouts.map(function (p) { stamps["payouts/" + p.id] = p.m; return { id: p.id, date: iso(p.date), amount: p.amount }; }).sort(byDate);
       data.card = d.card.map(function (t) { stamps["card/" + t.id] = t.m; return { id: t.id, date: iso(t.date), kind: t.kind, name: t.name, amount: t.amount, category: t.category || "" }; }).sort(byDate);

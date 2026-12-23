@@ -545,7 +545,7 @@ dialog .sub { margin: 0; font-size: 14px; }
 @media (max-width: 370px) {
   .tab { font-size: 11px; }
 }
-.card-row.deposit .log-ic { background: var(--accent); color: var(--accent-ink); }
+.log-row.card-row.deposit .log-ic { background: var(--accent); color: var(--accent-ink); }
 .log-row.deposit .log-ic { color: var(--accent); }
 .log-row.deposit .log-amt { color: var(--accent); }
 
@@ -587,3 +587,43 @@ a.goal-empty { text-decoration: none; }
 .pos-text { color: var(--accent); }
 .danger-link { color: var(--bad); }
 #goal-dialog .field { display: flex; flex-direction: column; gap: 6px; }
+
+/* Goals on the calendar */
+.stats.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+@media (max-width: 520px) { .stats.four { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.goal-text { color: var(--c2); }
+.log-row.goal .log-ic { background: var(--c2); color: var(--accent-ink); }
+.log-row.goal .log-amt { color: var(--c2); font-size: 13px; }
+.wd-goals { display: flex; align-items: center; gap: 4px; }
+.wd-goals svg { flex: none; }
+.cal-day { position: relative; }
+.goal-dot { position: absolute; top: 4px; right: 4px; width: 9px; height: 9px; border-radius: 50%; background: var(--c2); box-shadow: 0 0 0 1.5px var(--surface); }
+.cal-key .goal-dot.key { position: static; display: inline-block; width: 7px; height: 7px; border: 0; box-shadow: none; }
+.cal-key .key-gap { margin-right: 8px; }
+
+/* Spending vs your split (card page) and the warning on Home */
+.stack-4 { display: flex; flex-direction: column; gap: 4px; }
+.split-head { margin-top: 6px; }
+.split-head p { margin: 0; }
+.split-row { display: flex; flex-direction: column; gap: 7px; padding: 12px 14px; }
+.split-name { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.split-name .sq { width: 10px; height: 10px; border-radius: 3px; flex: none; }
+.split-amt { font-size: 14px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.split-track { height: 8px; border-radius: 4px; background: var(--track); overflow: hidden; }
+.split-track i { display: block; height: 100%; border-radius: 4px; min-width: 8px; }
+.split-track i[style^="width:0%"] { min-width: 0; }
+.split-row.bad .split-track i { background: var(--bad); }
+.split-row.warn .split-track i { background: var(--warn); }
+.split-row.good .split-track i { background: var(--ok); }
+.split-status { color: var(--muted); }
+.split-row.bad .split-status { color: var(--bad); font-weight: 600; }
+.split-row.warn .split-status { color: var(--warn); font-weight: 600; }
+.split-row.good .split-status { color: var(--ok); font-weight: 600; }
+.over-warn {
+  display: flex; align-items: flex-start; gap: 10px; padding: 14px; border-radius: 14px;
+  background: color-mix(in srgb, var(--bad) 10%, var(--surface)); border: 1px solid color-mix(in srgb, var(--bad) 35%, transparent);
+  color: var(--fg); text-decoration: none; font-size: 14px; font-weight: 500;
+}
+.over-warn .warn-ic { color: var(--bad); display: flex; flex: none; }
+.over-warn .grow { flex: 1; }
+a.over-warn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
